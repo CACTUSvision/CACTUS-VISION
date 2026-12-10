@@ -1,6 +1,8 @@
 # CACTUS VISION · Sprout
 
-An open-source ESP32-S3 implementation of the first learned image layer of Liquid AI’s LFM2-VL-450M vision model. **Sprout takes a 16 × 16 RGB patch and produces 768 numerical features.** The prebuilt firmware runs a self-test on a known image patch, so you can check the layer on your board before wiring a camera.
+<img src="assets/sprout-mascot.png" alt="Sprout, a green pixel-art cactus waving with one camera-lens eye" width="160" height="160">
+
+CACTUS VISION Sprout is an independent, open-source ESP32-S3 implementation of the image patch projection layer from Liquid AI’s LFM2-VL-450M. **Sprout takes a 16 × 16 RGB patch and produces 768 numerical features.** The prebuilt firmware runs a self-test on a known image patch before you connect a camera.
 
 | Release detail | Value |
 | --- | --- |
@@ -17,7 +19,9 @@ This release exercises the same projection you can call from your own firmware. 
 
 You need the S3 board, a USB **data** cable, and desktop Chrome or Edge. On a dual-USB board, use the port wired to the USB-to-UART bridge to see the self-test output. The actual port name depends on your board.
 
-1. Download [Cactus-Vision-Sprout-Selftest.bin](firmware/Cactus-Vision-Sprout-Selftest.bin). If GitHub opens a file page, select **Download raw file**. Use this merged firmware image for flashing. The separate `main/projection.bin` file contains layer weights.
+**Commercial use.** The Sprout code is MIT-licensed. The included weights, including those in the flash image, use Liquid AI’s LFM Open License v1.0. Section 5 sets a US$10 million annual-revenue threshold for commercial use. If your legal entity is at or above that threshold, confirm licensing with Liquid AI before shipping. The license defines the entity and explains the qualified nonprofit provision. [Model license](LICENSE-model.txt) · [Liquid AI’s licensing guide](https://www.liquid.ai/lfm-license)
+
+1. Download and extract [Cactus-Vision-Sprout-ESP32S3.zip](https://raw.githubusercontent.com/CACTUSvision/CACTUS-VISION/main/firmware/Cactus-Vision-Sprout-ESP32S3.zip). It includes the firmware, checksum, flashing instructions, and license texts. Keep the notices with copies you share. Select `firmware/Cactus-Vision-Sprout-Selftest.bin` inside the extracted folder when the flasher asks for a file.
 2. Connect the board and close other serial monitors. Open [Espressif’s web flasher](https://espressif.github.io/esptool-js/), select **Connect**, and choose the board’s USB port. Start at **115200 baud**.
 3. Add the downloaded binary as **one file** and set its flash address to **`0x0`**. Programming replaces the board’s bootloader, partition table, and application. Use a spare board or back up firmware you need. A full-chip erase is unnecessary.
 4. Select **Program** and wait for successful verification. Disconnect the flasher to release the serial port.
@@ -25,7 +29,7 @@ You need the S3 board, a USB **data** cable, and desktop Chrome or Edge. On a du
 
 ## Flash from a terminal
 
-From the repository root (or an extracted **Code → Download ZIP**), install esptool in a virtual environment. Python 3.11 or 3.12 is a suitable choice. The commands below use esptool 5 and pySerial.
+From the repository root or the extracted release folder containing `firmware/`, install esptool in a virtual environment. Python 3.11 or 3.12 is a suitable choice. The commands below use esptool 5 and pySerial.
 
 **macOS or Linux**
 
@@ -92,6 +96,6 @@ Replace `YOUR_SERIAL_PORT` with your board’s port. Exit the IDF monitor with *
 
 ## License and contributions
 
-Original Sprout implementation and documentation are released under the [MIT License](LICENSE). The extracted model tensors are from Liquid AI and carry the [LFM Open License v1.0](LICENSE-model.txt), including its commercial-use conditions. The distributed firmware contains those tensors and ESP-IDF components. See [third-party notices](NOTICE.md).
+Original Sprout implementation and documentation are released under the [MIT License](LICENSE). The extracted model tensors are from Liquid AI and carry the [LFM Open License v1.0](LICENSE-model.txt). See the [model attribution](NOTICE.md) and [firmware component notices](THIRD_PARTY_NOTICES.md). Maintainers can reproduce the downloadable ZIP from the repository root with `python3 tools/package_firmware.py`.
 
 Board test reports and pull requests are welcome. For a hardware report, include your board revision, USB interface, firmware checksum, and the serial output after reset.
