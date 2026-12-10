@@ -1,0 +1,7 @@
+/build/
+/sdkconfig
+/sdkconfig.old
+/.venv/
+/managed_components/
+__pycache__/
+.DS_Store
