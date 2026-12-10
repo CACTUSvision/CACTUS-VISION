@@ -15,6 +15,8 @@ CACTUS VISION Sprout is an independent, open-source ESP32-S3 implementation of t
 
 This release exercises the same projection you can call from your own firmware. It runs entirely on the board. A live camera feed, dashboard, object detector, and caption generator are outside the scope of this build.
 
+The [verified trials](docs/verified-trials.md) include physical-board results for the [GC2145 camera example](examples/gc2145-camera/). Contributors can track the station-mode dashboard timeout in [issue #1](https://github.com/CACTUSvision/CACTUS-VISION/issues/1).
+
 ## Quick start · Flash from your browser
 
 You need the S3 board, a USB **data** cable, and desktop Chrome or Edge. On a dual-USB board, use the port wired to the USB-to-UART bridge to see the self-test output. The actual port name depends on your board.

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sprout · Camera</title>
+<style>
+*{box-sizing:border-box}body{font:16px system-ui;color:#e7efe9;background:#111714;max-width:760px;margin:1.2rem auto;padding:0 1rem}
+h1{font-size:1.3rem}figure{position:relative;aspect-ratio:4/3;margin:0;background:#080b09}
+img{width:100%;height:100%;display:block}i{position:absolute;left:45%;top:43.3333%;width:10%;height:13.3333%;outline:2px solid #a9ff67}
+[hidden]{display:none}p{margin:.7rem 0}a,summary{color:#b1eaaa}button{padding:.45rem .7rem;font:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem}
+</style>
+<h1>Cactus Vision Sprout</h1>
+<figure><img id="camera" alt="GC2145 camera view" hidden><i id="crop" hidden></i></figure>
+<p id="status" role="status">Waiting for camera pixels…</p>
+<p><a href="/capture.jpg" target="_blank" rel="noopener">Open camera JPEG</a></p>
+<div id="diagnostics" hidden><button id="test">Test camera signal</button><p id="report"></p></div>
+<details id="model"><summary>Sprout model output</summary><p>768 features from the marked 16 × 16 patch.</p><pre id="features"></pre></details>
+<script>
+const el = id => document.getElementById(id);
+let previous, testing = false;
+const labels = {scene:'Live camera', white:'Camera pixels are nearly all white. Point the lens at a darker object.',
+  dark:'The camera is returning a dark frame.', flat:'The camera is returning a nearly uniform frame.'};
+async function refresh() {
+  if (!testing) {
+    try {
+      const model = el('model').open;
+      const res = await fetch(model ? '/frame' : '/capture.jpg', {cache:'no-store'});
+      if (!res.ok) throw Error(await res.text());
+      const body = await res.arrayBuffer();
+      const offset = model ? 768 * 4 : 0;
+      const bytes = new Uint8Array(body);
+      if (bytes.length < offset+4 || bytes[offset] !== 255 || bytes[offset+1] !== 216)
+        throw Error('Incomplete camera JPEG');
+      const url = URL.createObjectURL(new Blob([bytes.subarray(offset)], {type:'image/jpeg'}));
+      const next = new Image();
+      next.src = url;
+      try { await next.decode(); } catch (e) { URL.revokeObjectURL(url); throw e; }
+      if (testing) { URL.revokeObjectURL(url); return; }
+      const camera = el('camera');
+      camera.src = url;
+      camera.hidden = false;
+      if (previous) URL.revokeObjectURL(previous);
+      previous = url;
+      const state = res.headers.get('X-Frame-State');
+      el('status').textContent = (labels[state] || 'Received camera JPEG') +
+          (state === 'scene' ? '' : ' ' + (res.headers.get('X-Raw-Luma') || ''));
+      el('diagnostics').hidden = state === 'scene' && !el('report').textContent;
+      el('crop').hidden = !model || !el('model').open;
+      if (model) {
+        const view = new DataView(body);
+        el('features').textContent = Array.from({length:768}, (_,i) => view.getFloat32(4*i,true).toFixed(4)).join(', ');
+      }
+    } catch (e) {
+      if (!testing) {
+        el('status').textContent = 'Camera update failed · ' + e.message;
+        el('diagnostics').hidden = false;
+      }
+    } finally { setTimeout(refresh, 100); }
+  } else { setTimeout(refresh, 200); }
+}
+el('model').ontoggle = () => { el('crop').hidden = true; };
+el('test').onclick = async () => {
+  testing = true;
+  el('test').disabled = true;
+  el('status').textContent = 'Testing the sensor signal…';
+  try {
+    const res = await fetch('/sensor-test', {method:'POST', cache:'no-store'});
+    el('report').textContent = await res.text();
+  } catch(e) { el('report').textContent = e.message; }
+  finally { testing = false; el('test').disabled = false; }
+};
+refresh();
+</script></html>
