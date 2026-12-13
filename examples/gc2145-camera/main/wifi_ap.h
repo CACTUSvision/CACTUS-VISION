@@ -7,7 +7,7 @@ extern "C" {
 #endif
 
 /**
- * @brief Join the provisioned Wi-Fi network and wait for its first DHCP lease.
+ * @brief Start the standalone camera access point and DHCP server.
  */
 esp_err_t sprout_wifi_start(void);
 

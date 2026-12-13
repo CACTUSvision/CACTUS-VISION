@@ -1,6 +1,6 @@
 # GC2145 camera trial on ESP32-S3 N16R8
 
-A physical dual-USB S3 board detected its onboard GC2145, captured a complete 160 × 120 RGB565 frame on three boots and obtained a router IPv4 address on two. The source here preserves the frame handler, sensor settings, station-mode Wi-Fi and page used in that trial. The dashboard can stall after association. Contributors can reproduce it using [issue #1](https://github.com/CACTUSvision/CACTUS-VISION/issues/1). See the [trial record](../../docs/verified-trials.md) for the limits of each result.
+The camera creates its own WPA2 network at startup. An earlier router-based build captured complete 160 × 120 RGB565 frames on three boots. See the [trial record](../../docs/verified-trials.md) for that hardware history.
 
 ## Hardware
 
@@ -23,40 +23,12 @@ idf.py set-target esp32s3
 idf.py build
 ```
 
-## Provision a test board
+## Connect directly
 
-The application expects the NVS namespace `sprout_wifi` with two string keys named `ssid` and `password`. An already provisioned board with this example's partition table can be updated with `idf.py -p "$PORT" app-flash monitor`. For a fresh, dedicated test board, set `PORT` to its USB serial device and use the steps below. Flashing replaces its firmware. Writing the generated NVS partition replaces existing NVS settings.
-
-1. Create a local, ignored credentials file. The generator reads the password from the terminal with echo disabled. Run in the activated ESP-IDF shell.
-
-   ```sh
-   umask 077
-   mkdir -p private
-   python -c 'import csv
-   from getpass import getpass
-   ssid = input("Wi-Fi SSID: ")
-   password = getpass("Wi-Fi password: ")
-   with open("private/wifi.csv", "w", newline="") as stream:
-       csv.writer(stream).writerows([
-           ("key", "type", "encoding", "value"),
-           ("sprout_wifi", "namespace", "", ""),
-           ("ssid", "data", "string", ssid),
-           ("password", "data", "string", password),
-       ])'
-   python "$IDF_PATH/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.py" \
-     generate private/wifi.csv private/wifi.bin 0x6000
-   ```
-
-2. In the same POSIX shell, flash the application, bootloader and table, then write the dedicated NVS partition and monitor the next boot.
-
-   ```sh
-   idf.py -p "$PORT" flash
-   python "$IDF_PATH/components/partition_table/parttool.py" --port "$PORT" \
-     write_partition --partition-name nvs --input private/wifi.bin
-   idf.py -p "$PORT" monitor
-   ```
-
-3. On a client connected to the same LAN, open the numeric URL printed after `Dashboard`. Try `/capture.jpg` for a single JPEG. Expand **Sprout model output** to request `/frame`, which contains 768 little-endian float32 features followed by a JPEG from the same capture. The board's input is the central 16 × 16 patch. The local name is `sprout-camera.local` on networks that support mDNS.
+1. Set `PORT` to the board's serial device. For an existing Sprout installation with a compatible partition table, use `idf.py -p "$PORT" app-flash monitor`. For a fresh board, use `idf.py -p "$PORT" flash monitor`.
+2. At 115200 baud, read the `Direct Wi-Fi` and `Wi-Fi password` lines. Press reset to print them again. The board creates its own key on first boot and saves it in NVS. Remove the password from shared logs.
+3. Join `Cactus-Vision-XXXX` and stay connected when your device reports no internet access. Wait for `Dashboard ready`, then open `http://192.168.4.1/`. The AP allows two clients and serves DHCP.
+4. Try `/capture.jpg` for a single image. Expand **Sprout model output** to request `/frame`, which contains 768 little-endian float32 features from the centre 16 × 16 patch followed by the corresponding JPEG.
 
 ## Host checks
 
@@ -65,6 +37,7 @@ From this example directory, run the RGB565 statistics regression. From the repo
 ```sh
 c++ -std=c++17 -Wall -Wextra -Werror tests/frame_reading.cpp -o /tmp/sprout-frame-reading
 /tmp/sprout-frame-reading
+node tests/dashboard.mjs
 ```
 
-The original Sprout source uses the [project license](../../LICENSE). The [model license](../../LICENSE-model.txt) and [attribution](../../NOTICE.md) cover the embedded projection weights. ESP32 Camera, ESP JPEG and mDNS are Espressif components resolved by the build.
+The original Sprout source uses the [project license](../../LICENSE). The [model license](../../LICENSE-model.txt) and [attribution](../../NOTICE.md) cover the embedded projection weights. ESP32 Camera and ESP JPEG are Espressif components resolved by the build.

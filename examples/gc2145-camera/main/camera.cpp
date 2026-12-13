@@ -1,10 +1,15 @@
 #include "board_profile.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
 #include "gc2145_preview.h"
 #include "img_converters.h"
 #include "nvs_flash.h"
-#include "wifi_station.h"
+#include "wifi_ap.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +28,7 @@ static esp_err_t camera_status;
 static sensor_t *sensor;
 static int manual_lines;
 static unsigned white_run, settling;
+static QueueHandle_t camera_requests;
 
 static bool valid_frame(const camera_fb_t *fb)
 {
@@ -30,7 +36,7 @@ static bool valid_frame(const camera_fb_t *fb)
            fb->width == 160 && fb->height == 120 && fb->len == 160 * 120 * 2;
 }
 
-// All camera requests run on the same esp_http_server task.
+// One worker owns the sensor, framebuffer and projection scratch space.
 static bool write_checked(int reg, int mask, int value)
 {
     return sensor->set_reg(sensor, reg, mask, value) == 0 &&
@@ -100,8 +106,12 @@ static esp_err_t frame(httpd_req_t *req)
 {
     if (camera_status != ESP_OK)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(camera_status));
+    const int64_t started = esp_timer_get_time();
     auto *fb = esp_camera_fb_get();
+    const int64_t captured = esp_timer_get_time();
     if (!valid_frame(fb)) {
+        ESP_LOGW("sprout", "%s: %s after %lld ms", req->uri,
+                 fb ? "invalid RGB565 frame" : "capture timeout", (captured - started) / 1000);
         if (fb) esp_camera_fb_return(fb);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No complete 160 x 120 RGB565 camera frame arrived");
     }
@@ -111,15 +121,20 @@ static esp_err_t frame(httpd_req_t *req)
     const size_t crop = ((fb->height - 16) / 2) * stride + (fb->width - 16);
     uint8_t *jpeg = nullptr;
     size_t size = 0;
-    const bool encoded = (!with_features ||
-            lfm_project(weights, weights_end - weights, fb->buf + crop, fb->len - crop,
-                        stride, LFM_RGB565_BE, features, scratch) == 0) &&
-            frame2jpg(fb, 75, &jpeg, &size);
+    if (with_features && lfm_project(weights, (uintptr_t)weights_end - (uintptr_t)weights,
+                                    fb->buf + crop, fb->len - crop, stride,
+                                    LFM_RGB565_BE, features, scratch) != 0) {
+        esp_camera_fb_return(fb);
+        ESP_LOGE("sprout", "Patch projection failed");
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Patch projection failed");
+    }
+    const bool encoded = frame2jpg(fb, 75, &jpeg, &size);
     esp_camera_fb_return(fb);
     adjust_exposure(reading);
     if (!encoded || size < 4 || !jpeg || jpeg[0] != 255 || jpeg[1] != 216 ||
         jpeg[size-2] != 255 || jpeg[size-1] != 217) {
         free(jpeg);
+        ESP_LOGE("sprout", "Invalid JPEG (%u bytes)", (unsigned)size);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Frame encoding failed");
     }
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -127,6 +142,11 @@ static esp_err_t frame(httpd_req_t *req)
     char levels[48];
     snprintf(levels, sizeof(levels), "min %u, max %u, mean %u", reading.low, reading.high, reading.mean);
     httpd_resp_set_hdr(req, "X-Raw-Luma", levels);
+    const int64_t prepared = esp_timer_get_time();
+    char timing[80];
+    snprintf(timing, sizeof(timing), "capture;dur=%lld, process;dur=%lld",
+             (captured - started) / 1000, (prepared - captured) / 1000);
+    httpd_resp_set_hdr(req, "Server-Timing", timing);
     httpd_resp_set_type(req, with_features ? "application/octet-stream" : "image/jpeg");
     esp_err_t err;
     if (with_features) {
@@ -137,6 +157,13 @@ static esp_err_t frame(httpd_req_t *req)
         err = httpd_resp_send(req, reinterpret_cast<const char *>(jpeg), size);
     }
     free(jpeg);
+    static bool logged_preview, logged_features;
+    bool &logged = with_features ? logged_features : logged_preview;
+    if (err == ESP_OK && !logged) {
+        ESP_LOGI("sprout", "%s sent %u JPEG bytes, %s, send %lld ms", req->uri,
+                 (unsigned)size, timing, (esp_timer_get_time() - prepared) / 1000);
+        logged = true;
+    }
     return err;
 }
 
@@ -155,7 +182,9 @@ static esp_err_t sensor_test(httpd_req_t *req)
     if (camera_status != ESP_OK || !sensor || sensor->id.PID != GC2145_PID)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "GC2145 unavailable");
     unsigned black = 0, white = 0;
-    const bool measured = page(0) && write_checked(0x8c, 0xff, 0x09) &&
+    if (!page(0))
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sensor page select failed");
+    const bool measured = write_checked(0x8c, 0xff, 0x09) &&
                           pattern_mean(0x08, &black) && pattern_mean(0x48, &white);
     // Attempt both writes even after a failed capture. Drain queued diagnostic frames.
     const bool off = write_checked(0x8c, 0xff, 0);
@@ -175,6 +204,43 @@ static esp_err_t sensor_test(httpd_req_t *req)
     return httpd_resp_sendstr(req, report);
 }
 
+static void camera_worker(void *)
+{
+    httpd_req_t *req;
+    for (;;) {
+        // Leave the single slot occupied until the operation finishes. A slow
+        // sensor test must not accumulate a backlog of obsolete preview requests.
+        if (xQueuePeek(camera_requests, &req, portMAX_DELAY) != pdTRUE) continue;
+        const esp_err_t result = req->method == HTTP_POST ? sensor_test(req) : frame(req);
+        if (result != ESP_OK) {
+            ESP_LOGW("sprout", "%s send failed: %s", req->uri, esp_err_to_name(result));
+            shutdown(httpd_req_to_sockfd(req), SHUT_RDWR);
+        }
+        xQueueReceive(camera_requests, &req, 0);
+        ESP_ERROR_CHECK_WITHOUT_ABORT(httpd_req_async_handler_complete(req));
+    }
+}
+
+static esp_err_t request_camera(httpd_req_t *req)
+{
+    if (req->content_len)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected an empty request body");
+    // The HTTP server task is the only producer.
+    if (uxQueueSpacesAvailable(camera_requests) == 0) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_hdr(req, "Retry-After", "1");
+        return httpd_resp_sendstr(req, "Camera busy");
+    }
+    httpd_req_t *copy = nullptr;
+    if (httpd_req_async_handler_begin(req, &copy) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Camera request allocation failed");
+    if (xQueueSend(camera_requests, &copy, 0) != pdTRUE) {
+        httpd_req_async_handler_complete(copy);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 static esp_err_t index_page(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
@@ -185,6 +251,8 @@ static esp_err_t index_page(httpd_req_t *req)
 extern "C" void app_main()
 {
     ESP_ERROR_CHECK(nvs_flash_init());
+    // Probe camera DMA with the Wi-Fi radio already active.
+    ESP_ERROR_CHECK(sprout_wifi_start());
     auto config = board_profile_camera_config();
     camera_status = esp_camera_init(&config);
     ESP_LOGI("sprout", "Camera initialization: %s", esp_err_to_name(camera_status));
@@ -201,17 +269,25 @@ extern "C" void app_main()
         }
         if (probe) esp_camera_fb_return(probe);
     }
-    ESP_ERROR_CHECK(sprout_wifi_start());
+    camera_requests = xQueueCreate(1, sizeof(httpd_req_t *));
+    if (!camera_requests || xTaskCreate(camera_worker, "sprout_capture", 8192, nullptr,
+                                        4, nullptr) != pdPASS) {
+        ESP_LOGE("sprout", "Insufficient memory for camera worker");
+        return;
+    }
     httpd_config_t config_http = HTTPD_DEFAULT_CONFIG();
-    config_http.stack_size = 8192;
+    config_http.lru_purge_enable = true;
+    config_http.send_wait_timeout = 3;
+    config_http.recv_wait_timeout = 3;
     httpd_handle_t server = nullptr;
     ESP_ERROR_CHECK(httpd_start(&server, &config_http));
     static bool include_features = true;
     const httpd_uri_t routes[] = {
         {.uri="/", .method=HTTP_GET, .handler=index_page, .user_ctx=nullptr},
-        {.uri="/capture.jpg", .method=HTTP_GET, .handler=frame, .user_ctx=nullptr},
-        {.uri="/frame", .method=HTTP_GET, .handler=frame, .user_ctx=&include_features},
-        {.uri="/sensor-test", .method=HTTP_POST, .handler=sensor_test, .user_ctx=nullptr}
+        {.uri="/capture.jpg", .method=HTTP_GET, .handler=request_camera, .user_ctx=nullptr},
+        {.uri="/frame", .method=HTTP_GET, .handler=request_camera, .user_ctx=&include_features},
+        {.uri="/sensor-test", .method=HTTP_POST, .handler=request_camera, .user_ctx=nullptr}
     };
     for (const auto &route : routes) ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route));
+    ESP_LOGI("sprout", "Dashboard ready");
 }
