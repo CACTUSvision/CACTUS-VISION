@@ -1,17 +1,54 @@
+<img src="assets/sprout-mascot.png" alt="Sprout, the project mascot" align="right" width="136">
+
 # CACTUS VISION · Sprout
 
-<img src="assets/sprout-mascot.png" alt="Sprout, a green pixel-art cactus waving with one camera-lens eye" width="160" height="160">
+**Offline computer vision on an ESP32-S3.** Connect a phone to the camera’s own Wi-Fi and open the dashboard in a browser. The board handles capture and inference locally.
 
-Cactus Vision is an offline camera experiment for an ESP32-S3 N16R8 with a GC2145 sensor. A phone connected to the board's own Wi-Fi can request a camera preview, full-frame person detection, or a numerical inspection of a small image patch.
+[Build the camera](examples/gc2145-camera/) · [Contribute](CONTRIBUTING.md) · [Open issues](https://github.com/CACTUSvision/CACTUS-VISION/issues) · [Test history](docs/verified-trials.md)
 
-| What you want to run | Where to start | Evidence |
+## Choose a starting point
+
+| Goal | Start here | What to expect |
 | --- | --- | --- |
-| **Camera and people demo** | [Build the camera application](examples/gc2145-camera/). Its application BIN goes at `0x10000` on a compatible installation. | Cross-compiled for ESP32-S3. The earlier hotspot build captured a boot frame on hardware. The detector and sustained streaming await a physical trial. |
-| **Projection self-test** | [Download and flash the self-test](firmware/FLASHING.md). Its merged BIN goes at `0x0`. | Five host fixtures and an ESP32-S3 QEMU boot. |
+| Explore without hardware | [Run the host checks](CONTRIBUTING.md#run-the-host-checks) | Projection fixtures, RGB565 statistics and a simulated dashboard |
+| Use a GC2145 camera | [Camera project](examples/gc2145-camera/) | Preview, person detection and feature inspection |
+| Verify the projection on an S3 | [Flash the standalone self-test](firmware/FLASHING.md) | A single pass or fail message over UART |
 
-**Detect people** runs Espressif's pretrained ESPDet-Pico on the entire 160 × 120 frame. The dashboard displays a box and score for each returned detection. **Sprout centre patch** uses Liquid AI's LFM2-VL-450M patch projection to convert the central 16 × 16 pixels into 768 features. These are independent modes. The project implements the camera pipeline, embedded projection, request handling, visualisation and validation tools. Both sets of weights come from upstream providers.
+> [!IMPORTANT]
+> The root build and the ZIP in `firmware/` run the **self-test**. Flashing the merged image replaces the camera app. For the dashboard, build from `examples/gc2145-camera/`.
 
-See the [handover](handover.md) for the supervised demo protocol and [trial history](docs/verified-trials.md) for earlier results.
+## Try the camera
+
+Use an ESP32-S3 N16R8 with 16 MiB flash, 8 MiB octal PSRAM and a GC2145 matching the [pin map](examples/gc2145-camera/#hardware). From the repository root in an ESP-IDF 5.5.6 shell, run
+
+```sh
+cd examples/gc2145-camera
+idf.py set-target esp32s3
+idf.py build
+idf.py -p YOUR_SERIAL_PORT flash monitor
+```
+
+Replace `YOUR_SERIAL_PORT` with the board’s serial device. After **Dashboard ready**, tap **BOOT** to read the private key over UART at 115200 baud. Join `Cactus-Vision-XXXX` and open [192.168.4.1](http://192.168.4.1/). Keep the connection when your phone reports no internet.
+
+- **Detect people** runs Espressif’s ESPDet-Pico on the full 160 × 120 frame and draws boxes with scores.
+- **Sprout centre patch** projects the middle 16 × 16 pixels into 768 features using Liquid AI’s LFM2-VL-450M weights. This mode inspects features independently of the detector.
+
+**Validation status.** The detector firmware compiles for ESP32-S3 and the simulated dashboard tests pass. An earlier hotspot build captured a frame and started the server on hardware. First inference and sustained streaming on the current build still need [physical testing](handover.md).
+
+## Help build Sprout
+
+| Area | Contribution | Hardware |
+| --- | --- | --- |
+| Python | [Test the benchmark with synthetic images](https://github.com/CACTUSvision/CACTUS-VISION/issues/2) | None |
+| Browser UI | [Check detection labels on narrow screens](https://github.com/CACTUSvision/CACTUS-VISION/issues/4) | None |
+| Embedded vision | [Measure detection on a real camera](https://github.com/CACTUSvision/CACTUS-VISION/issues/3) | S3 + GC2145 |
+
+Read the [contributor guide](CONTRIBUTING.md) for setup, tests and reporting. The [model notes](docs/model-port.md) cover the projection and memory budget.
+
+## Standalone self-test reference
+
+<details>
+<summary>Downloads, browser and terminal flashing, build instructions and troubleshooting</summary>
 
 ## Standalone projection self-test
 
@@ -107,8 +144,8 @@ Replace `YOUR_SERIAL_PORT` with your board’s port. Exit the IDF monitor with *
 - **Flasher stays at “Connecting”.** Hold **BOOT**, tap **EN/RST**, release **BOOT**, then retry. Close any program that holds the serial port.
 - **Write succeeded but the monitor is blank.** Release the flashing port, open UART0 through the board’s serial bridge at 115200, and tap reset. On a dual-port board the native USB-JTAG port and the UART bridge can appear as different devices.
 
-## License and contributions
+</details>
 
-Original Sprout implementation and documentation are released under the [MIT License](LICENSE). The extracted model tensors are from Liquid AI and carry the [LFM Open License v1.0](LICENSE-model.txt). See the [model attribution](NOTICE.md) and [firmware component notices](THIRD_PARTY_NOTICES.md). Maintainers can reproduce the downloadable ZIP from the repository root with `python3 tools/package_firmware.py`.
+## Credits and licensing
 
-Board test reports and pull requests are welcome. For a hardware report, include your board revision, USB interface, firmware checksum, and the serial output after reset.
+Original code and documentation use the [MIT license](LICENSE). The projection weights use the [LFM Open License v1.0](LICENSE-model.txt), which includes commercial terms. See [model credits](NOTICE.md) and [firmware component notices](THIRD_PARTY_NOTICES.md). Keep applicable notices with redistributed builds.
