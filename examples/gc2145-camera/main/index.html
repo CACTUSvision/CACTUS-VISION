@@ -8,13 +8,26 @@
 h1{font-size:1.3rem}figure{position:relative;aspect-ratio:4/3;margin:0;background:#080b09}
 img{width:100%;height:100%;display:block}i{position:absolute;left:45%;top:43.3333%;width:10%;height:13.3333%;outline:2px solid #a9ff67}
 [hidden]{display:none}p{margin:.7rem 0}a,summary{color:#b1eaaa}button{padding:.45rem .7rem;font:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem}
+figure{overflow:hidden;border-radius:10px}
+#boxes{position:absolute;inset:0;pointer-events:none}
+.person{position:absolute;outline:2px solid #acff76}
+.person span{display:inline-block;background:#acff76;color:#102219;font:bold 13px system-ui;padding:2px 4px;white-space:nowrap}
+.controls{display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin:1rem 0}
+input{accent-color:#acff76;vertical-align:middle}
+#metrics{font:13px monospace;color:#c4d2cb}
+#count{color:#acff76;font-weight:600}
 </style>
 <h1>Cactus Vision Sprout</h1>
-<figure><img id="camera" alt="GC2145 camera view" hidden><i id="crop" hidden></i></figure>
+<figure><img id="camera" alt="GC2145 camera view" hidden><i id="crop" hidden></i><div id="boxes"></div></figure>
+<div class="controls">
+<label><input id="detect" type="checkbox"> Detect people</label>
+<label id="controls" hidden>Minimum score <input id="threshold" type="range" min="20" max="95" step="5" value="70"> <output id="score">70%</output></label>
+</div>
+<p id="count"></p><p id="metrics"></p>
 <p id="status" role="status">Waiting for camera pixels…</p>
 <p><a href="/capture.jpg" target="_blank" rel="noopener">Open camera JPEG</a></p>
 <div id="diagnostics" hidden><button id="test">Test camera signal</button><p id="report"></p></div>
-<details id="model"><summary>Sprout model output</summary><p>768 features from the marked 16 × 16 patch.</p><pre id="features"></pre></details>
+<details id="model"><summary>Sprout centre patch</summary><p>768 features from the marked 16 × 16 patch.</p><pre id="features"></pre></details>
 <script>
 const el = id => document.getElementById(id);
 let previous, pollingTimer, refreshing = false, testPending = false;
@@ -36,9 +49,54 @@ async function request(path, method, timeoutMs) {
   }
 }
 
+let modeVersion = 0;
+let previousTime = 0;
+
+function parseBoxes(header) {
+  const boxes = JSON.parse(header);
+  if (!Array.isArray(boxes) || boxes.length > 10) throw Error('Missing or invalid detections');
+  for (const box of boxes) {
+    if (!Array.isArray(box) || box.length !== 5 || !box.every(Number.isInteger))
+      throw Error('Invalid person box');
+    const [x, y, right, bottom, score] = box;
+    if (x < 0 || y < 0 || right < x || bottom < y || right >= 160 ||
+        bottom >= 120 || score < 0 || score > 100) throw Error('Invalid person coordinates');
+  }
+  return boxes;
+}
+
+function personBox([x, y, right, bottom, score]) {
+  const box = document.createElement('div');
+  box.className = 'person';
+  box.style.left = (100 * x / 160) + '%';
+  box.style.top = (100 * y / 120) + '%';
+  box.style.width = (100 * (right - x + 1) / 160) + '%';
+  box.style.height = (100 * (bottom - y + 1) / 120) + '%';
+  const label = document.createElement('span');
+  label.textContent = 'Person ' + score + '%';
+  if (x > 100) label.style.float = 'right';
+  box.append(label);
+  return box;
+}
+
+function clearResults() {
+  el('boxes').replaceChildren();
+  el('count').textContent = '';
+  el('metrics').textContent = '';
+  el('crop').hidden = true;
+  el('features').textContent = '';
+  previousTime = 0;
+}
+
 async function preview() {
+  const version = modeVersion;
+  const detect = el('detect').checked;
   const model = el('model').open;
-  const {body, headers} = await request(model ? '/frame' : '/capture.jpg', 'GET', 8000);
+  let path = model ? '/frame' : '/capture.jpg';
+  if (detect) path = '/people.jpg?threshold=' + el('threshold').value;
+  const {body, headers} = await request(path, 'GET', 8000);
+  if (version !== modeVersion || testPending) return;
+  const boxes = detect ? parseBoxes(headers.get('X-People')) : [];
   const offset = model ? 768 * 4 : 0;
   const bytes = new Uint8Array(body);
   if (bytes.length < offset + 4 || bytes[offset] !== 255 || bytes[offset+1] !== 216 ||
@@ -59,7 +117,7 @@ async function preview() {
     const next = new Image();
     next.src = url;
     await next.decode();
-    if (testPending || model !== el('model').open) return;
+    if (testPending || version !== modeVersion) return;
     el('camera').src = url;
     el('camera').hidden = false;
     if (previous) URL.revokeObjectURL(previous);
@@ -67,6 +125,19 @@ async function preview() {
   } finally {
     if (previous !== url) URL.revokeObjectURL(url);
   }
+  el('boxes').replaceChildren(...boxes.map(personBox));
+  el('count').textContent = detect ? 'People detected · ' + boxes.length : '';
+  const now = performance.now();
+  const metrics = [];
+  if (previousTime && now > previousTime)
+    metrics.push((1000 / (now - previousTime)).toFixed(1) + ' displayed fps');
+  previousTime = now;
+  const timing = headers.get('Server-Timing') || '';
+  const duration = /model;dur=(\d+)/.exec(timing);
+  if (duration && (detect || model)) metrics.push('Model ' + duration[1] + ' ms');
+  const heap = headers.get('X-Min-Internal-Heap');
+  if (heap) metrics.push('Min. internal heap ' + Math.floor(Number(heap) / 1024) + ' KiB');
+  el('metrics').textContent = metrics.join(' · ');
   el('features').textContent = features;
   el('crop').hidden = !model;
   const state = headers.get('X-Frame-State');
@@ -98,8 +169,7 @@ async function refresh() {
       el('status').textContent = 'Camera update failed · ' + error.message + ' · Retrying…';
       el('diagnostics').hidden = false;
       el('camera').hidden = true;
-      el('crop').hidden = true;
-      el('features').textContent = '';
+      clearResults();
       delay = 1000;
     }
   } finally {
@@ -107,11 +177,23 @@ async function refresh() {
     pollingTimer = setTimeout(refresh, testPending ? 0 : delay);
   }
 }
+function modeChanged() {
+  ++modeVersion;
+  clearResults();
+  el('controls').hidden = !el('detect').checked;
+  el('score').textContent = el('threshold').value + '%';
+}
+el('detect').onchange = () => {
+  if (el('detect').checked) el('model').open = false;
+  modeChanged();
+};
+el('threshold').oninput = modeChanged;
 el('model').ontoggle = () => {
-  el('crop').hidden = true;
-  el('features').textContent = '';
+  if (el('model').open) el('detect').checked = false;
+  modeChanged();
 };
 el('test').onclick = () => {
+  clearResults();
   testPending = true;
   el('test').disabled = true;
   el('status').textContent = 'Testing the sensor signal…';

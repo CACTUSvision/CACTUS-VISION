@@ -9,13 +9,18 @@ const fields = {};
 for (const [, id] of html.matchAll(/id="([^"]+)"/g)) {
   fields[id] = {textContent: '', open: false};
 }
+fields.threshold.value = '70';
+fields.boxes.replaceChildren = (...boxes) => { fields.boxes.children = boxes; };
 const timers = new Map();
 const calls = [];
 let respond;
 const jpeg = Uint8Array.of(255, 216, 255, 217);
 const page = {
-  AbortController, Blob, TextDecoder, URL,
-  document: {getElementById: id => fields[id]},
+  AbortController, Blob, TextDecoder, URL, performance,
+  document: {
+    getElementById: id => fields[id],
+    createElement: () => ({style: {}, append(label) { this.label = label; }})
+  },
   Image: class { async decode() {} },
   setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
   clearTimeout(fn) { timers.delete(fn); },
@@ -92,5 +97,36 @@ respond = () => new Response(jpeg);
 await advance(100);
 assert.deepEqual(calls.at(-1), ['/capture.jpg', 'GET']);
 assert.equal(fields.camera.hidden, false);
+// The rightmost detection is outside the Sprout centre crop.
+fields.detect.checked = true;
+fields.detect.onchange();
+respond = () => new Response(jpeg, {headers: {
+  'X-People': '[[120,12,159,119,87]]',
+  'Server-Timing': 'capture;dur=2, process;dur=130, model;dur=112'
+}});
+await advance(100);
+assert.deepEqual(calls.at(-1), ['/people.jpg?threshold=70', 'GET']);
+assert.equal(fields.boxes.children[0].style.left, '75%');
+assert.equal(fields.boxes.children[0].style.width, '25%');
+assert.equal(fields.boxes.children[0].label.textContent, 'Person 87%');
+assert.match(fields.metrics.textContent, /112 ms/);
+
+respond = () => new Promise(resolve => { finishPreview = resolve; });
+await advance(100);
+fields.threshold.value = '85';
+fields.threshold.oninput();
+finishPreview(new Response(jpeg, {headers: {'X-People': '[[0,0,159,119,71]]'}}));
+await settle();
+assert.equal(fields.boxes.children.length, 0);
+
+respond = () => new Response(jpeg, {headers: {'X-People': '[]'}});
+await advance(100);
+assert.deepEqual(calls.at(-1), ['/people.jpg?threshold=85', 'GET']);
+assert.match(fields.count.textContent, /0$/);
+respond = () => new Response(jpeg, {headers: {'X-People': '[[0,0,160,120,95]]'}});
+await advance(100);
+assert.match(fields.status.textContent, /Invalid person coordinates/);
+assert.equal(fields.boxes.children.length, 0);
+assert.equal(fields.camera.hidden, true);
 URL.revokeObjectURL(fields.camera.src);
-console.log('PASS dashboard timeout, retry, paired features, invalid data and sensor test');
+console.log('PASS dashboard timeout, retry, paired features, invalid data, sensor test, detection boxes and stale responses');

@@ -2,7 +2,20 @@
 
 <img src="assets/sprout-mascot.png" alt="Sprout, a green pixel-art cactus waving with one camera-lens eye" width="160" height="160">
 
-CACTUS VISION Sprout is an independent, open-source ESP32-S3 implementation of the image patch projection layer from Liquid AI’s LFM2-VL-450M. **Sprout takes a 16 × 16 RGB patch and produces 768 numerical features.** The prebuilt firmware runs a self-test on a known image patch before you connect a camera.
+Cactus Vision is an offline camera experiment for an ESP32-S3 N16R8 with a GC2145 sensor. A phone connected to the board's own Wi-Fi can request a camera preview, full-frame person detection, or a numerical inspection of a small image patch.
+
+| What you want to run | Where to start | Evidence |
+| --- | --- | --- |
+| **Camera and people demo** | [Build the camera application](examples/gc2145-camera/). Its application BIN goes at `0x10000` on a compatible installation. | Cross-compiled for ESP32-S3. The earlier hotspot build captured a boot frame on hardware. The detector and sustained streaming await a physical trial. |
+| **Projection self-test** | [Download and flash the self-test](firmware/FLASHING.md). Its merged BIN goes at `0x0`. | Five host fixtures and an ESP32-S3 QEMU boot. |
+
+**Detect people** runs Espressif's pretrained ESPDet-Pico on the entire 160 × 120 frame. The dashboard displays a box and score for each returned detection. **Sprout centre patch** uses Liquid AI's LFM2-VL-450M patch projection to convert the central 16 × 16 pixels into 768 features. These are independent modes. The project implements the camera pipeline, embedded projection, request handling, visualisation and validation tools. Both sets of weights come from upstream providers.
+
+See the [handover](handover.md) for the supervised demo protocol and [trial history](docs/verified-trials.md) for earlier results.
+
+## Standalone projection self-test
+
+The remaining instructions on this page apply to the self-test. Flashing the merged self-test replaces an installed camera application.
 
 | Release detail | Value |
 | --- | --- |
@@ -14,8 +27,6 @@ CACTUS VISION Sprout is an independent, open-source ESP32-S3 implementation of t
 | Licensing | MIT for original Sprout code. LFM Open License v1.0 for Liquid AI weights, including the copy in the firmware. |
 
 This release exercises the same projection you can call from your own firmware. It runs entirely on the board. A live camera feed, dashboard, object detector, and caption generator are outside the scope of this build.
-
-The [verified trials](docs/verified-trials.md) include physical-board results for the [GC2145 camera example](examples/gc2145-camera/). Contributors can track the station-mode dashboard timeout in [issue #1](https://github.com/CACTUSvision/CACTUS-VISION/issues/1).
 
 ## Quick start · Flash from your browser
 

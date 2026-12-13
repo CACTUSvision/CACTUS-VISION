@@ -1,6 +1,9 @@
 #include "board_profile.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "pedestrian_detect.hpp"
+#include <cmath>
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -102,10 +105,57 @@ static bool discard_frames(unsigned count)
     return true;
 }
 
+enum class Output { projection, people };
+static Output projection = Output::projection;
+static Output people = Output::people;
+
+static int score_threshold(httpd_req_t *req)
+{
+    if (httpd_req_get_url_query_len(req) == 0) return 70;
+    char query[48], value[3];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "threshold", value, sizeof(value)) != ESP_OK ||
+        value[0] < '2' || value[0] > '9' || value[1] < '0' || value[1] > '9') return -1;
+    return 10 * (value[0] - '0') + value[1] - '0';
+}
+
+// Only the camera worker calls this. Encode detections in the JPEG response
+// so clients never pair a new frame with coordinates from a previous request.
+static bool detect_people(camera_fb_t *fb, int threshold, char *boxes, size_t capacity)
+{
+    static PedestrianDetect detector;
+    detector.set_score_thr(threshold / 100.0f);
+    const dl::image::img_t image = {
+        fb->buf, static_cast<uint16_t>(fb->width), static_cast<uint16_t>(fb->height),
+        dl::image::DL_IMAGE_PIX_TYPE_RGB565BE
+    };
+    size_t used = 1;
+    boxes[0] = '[';
+    for (const auto &person : detector.run(image)) {
+        const auto &b = person.box;
+        if (b.size() != 4 || b[0] < 0 || b[1] < 0 || b[2] >= image.width ||
+            b[3] >= image.height || b[0] > b[2] || b[1] > b[3] ||
+            !std::isfinite(person.score) || person.score < 0 || person.score > 1) return false;
+        const int score = static_cast<int>(std::lround(person.score * 100));
+        if (score < threshold) continue;
+        const int n = snprintf(boxes + used, capacity - used, "%s[%d,%d,%d,%d,%d]",
+                               used == 1 ? "" : ",", b[0], b[1], b[2], b[3], score);
+        if (n < 0 || static_cast<size_t>(n) + 2 > capacity - used) return false;
+        used += n;
+    }
+    boxes[used] = ']';
+    boxes[used + 1] = 0;
+    return true;
+}
+
 static esp_err_t frame(httpd_req_t *req)
 {
     if (camera_status != ESP_OK)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(camera_status));
+    const bool with_people = req->user_ctx == &people;
+    const int threshold = with_people ? score_threshold(req) : 70;
+    if (threshold < 20 || threshold > 95)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Use a threshold from 20 to 95");
     const int64_t started = esp_timer_get_time();
     auto *fb = esp_camera_fb_get();
     const int64_t captured = esp_timer_get_time();
@@ -116,7 +166,13 @@ static esp_err_t frame(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No complete 160 x 120 RGB565 camera frame arrived");
     }
     const FrameReading reading = read_rgb565(fb->buf, fb->width * fb->height);
-    const bool with_features = req->user_ctx != nullptr;
+    const bool with_features = req->user_ctx == &projection;
+    char boxes[256];
+    const int64_t model_start = esp_timer_get_time();
+    if (with_people && !detect_people(fb, threshold, boxes, sizeof(boxes))) {
+        esp_camera_fb_return(fb);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Invalid detector output");
+    }
     const size_t stride = fb->width * 2;
     const size_t crop = ((fb->height - 16) / 2) * stride + (fb->width - 16);
     uint8_t *jpeg = nullptr;
@@ -128,6 +184,7 @@ static esp_err_t frame(httpd_req_t *req)
         ESP_LOGE("sprout", "Patch projection failed");
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Patch projection failed");
     }
+    const int64_t model_end = esp_timer_get_time();
     const bool encoded = frame2jpg(fb, 75, &jpeg, &size);
     esp_camera_fb_return(fb);
     adjust_exposure(reading);
@@ -143,9 +200,13 @@ static esp_err_t frame(httpd_req_t *req)
     snprintf(levels, sizeof(levels), "min %u, max %u, mean %u", reading.low, reading.high, reading.mean);
     httpd_resp_set_hdr(req, "X-Raw-Luma", levels);
     const int64_t prepared = esp_timer_get_time();
-    char timing[80];
-    snprintf(timing, sizeof(timing), "capture;dur=%lld, process;dur=%lld",
-             (captured - started) / 1000, (prepared - captured) / 1000);
+    if (with_people) httpd_resp_set_hdr(req, "X-People", boxes);
+    char memory[32];
+    snprintf(memory, sizeof(memory), "%u", (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    httpd_resp_set_hdr(req, "X-Min-Internal-Heap", memory);
+    char timing[112];
+    snprintf(timing, sizeof(timing), "capture;dur=%lld, process;dur=%lld, model;dur=%lld",
+             (captured - started) / 1000, (prepared - captured) / 1000, (model_end - model_start) / 1000);
     httpd_resp_set_hdr(req, "Server-Timing", timing);
     httpd_resp_set_type(req, with_features ? "application/octet-stream" : "image/jpeg");
     esp_err_t err;
@@ -157,8 +218,8 @@ static esp_err_t frame(httpd_req_t *req)
         err = httpd_resp_send(req, reinterpret_cast<const char *>(jpeg), size);
     }
     free(jpeg);
-    static bool logged_preview, logged_features;
-    bool &logged = with_features ? logged_features : logged_preview;
+    static bool logged_preview, logged_features, logged_people;
+    bool &logged = with_people ? logged_people : (with_features ? logged_features : logged_preview);
     if (err == ESP_OK && !logged) {
         ESP_LOGI("sprout", "%s sent %u JPEG bytes, %s, send %lld ms", req->uri,
                  (unsigned)size, timing, (esp_timer_get_time() - prepared) / 1000);
@@ -270,7 +331,7 @@ extern "C" void app_main()
         if (probe) esp_camera_fb_return(probe);
     }
     camera_requests = xQueueCreate(1, sizeof(httpd_req_t *));
-    if (!camera_requests || xTaskCreate(camera_worker, "sprout_capture", 8192, nullptr,
+    if (!camera_requests || xTaskCreate(camera_worker, "sprout_capture", 16384, nullptr,
                                         4, nullptr) != pdPASS) {
         ESP_LOGE("sprout", "Insufficient memory for camera worker");
         return;
@@ -281,13 +342,14 @@ extern "C" void app_main()
     config_http.recv_wait_timeout = 3;
     httpd_handle_t server = nullptr;
     ESP_ERROR_CHECK(httpd_start(&server, &config_http));
-    static bool include_features = true;
     const httpd_uri_t routes[] = {
         {.uri="/", .method=HTTP_GET, .handler=index_page, .user_ctx=nullptr},
         {.uri="/capture.jpg", .method=HTTP_GET, .handler=request_camera, .user_ctx=nullptr},
-        {.uri="/frame", .method=HTTP_GET, .handler=request_camera, .user_ctx=&include_features},
+        {.uri="/frame", .method=HTTP_GET, .handler=request_camera, .user_ctx=&projection},
+        {.uri="/people.jpg", .method=HTTP_GET, .handler=request_camera, .user_ctx=&people},
         {.uri="/sensor-test", .method=HTTP_POST, .handler=request_camera, .user_ctx=nullptr}
     };
     for (const auto &route : routes) ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route));
     ESP_LOGI("sprout", "Dashboard ready");
+    sprout_wifi_button();
 }

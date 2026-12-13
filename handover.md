@@ -2,9 +2,11 @@
 
 **13 December 2026 · ESP32-S3 N16R8 · GC2145**
 
-The board now starts its own WPA2 network, runs DHCP, captures a complete RGB565 frame and reports `Dashboard ready`. The next supervised test is to join the hotspot and confirm that the browser shows a moving scene and the corresponding 768 features. The last physical evidence ends at server startup.
+**Current source** adds opt-in ESPDet-Pico person detection across the whole frame, plus a separate central-patch projection mode. The detector build passed ESP32-S3 compilation and simulated browser checks. Live person detection, exposure, timing and sustained use still require a board trial. For current installation and access, use the [camera guide](examples/gc2145-camera/). Tap BOOT after startup to read the private Wi-Fi key. The current firmware generates a new key on upgrade.
 
-## Resume on the installed board
+**Last confirmed physical boot** used the [earlier hotspot source](https://github.com/CACTUSvision/CACTUS-VISION/tree/35af8dfe99547fad420b6593b158220691689909/examples/gc2145-camera). The board started its own WPA2 network, ran DHCP, captured a complete RGB565 frame and reported `Dashboard ready`. The last physical evidence ends at server startup.
+
+## Resume on the earlier board build (ELF prefix `e6554bb33`)
 
 1. Leave the current firmware installed. Open a serial monitor at 115200 baud, 8N1, and press RST once. On macOS, find the current port with `ls /dev/cu.*`. Close the browser flasher before opening the port. In the ESP-IDF Python environment, run `python -m serial.tools.miniterm "$PORT" 115200` with `PORT` set to the device path. Exit with Ctrl+].
 2. Read the `Direct Wi-Fi` and `Wi-Fi password` lines privately. Join `Cactus-Vision-XXXX` and stay connected when the client reports no internet service. The local build generates a per-board key on first boot and stores it in NVS. It supports two clients. Start with one.
@@ -19,7 +21,7 @@ The board now starts its own WPA2 network, runs DHCP, captures a complete RGB565
 | [Camera example at 7305862](https://github.com/CACTUSvision/CACTUS-VISION/tree/730586262a89abdec5f0b13ab9833da731edc200/examples/gc2145-camera) | Historical router build. Rebuilding this revision requires provisioned station credentials and produces different network behaviour. | Application at `0x10000` |
 | [Published Sprout self-test](firmware/FLASHING.md) | Merged image for a fixed 16 × 16 patch. Flashing it replaces the camera application. | Merged image at `0x0` |
 
-The standalone source changes and camera binary were local at handover. This documentation commit records the observed build. Preserve that working tree before attempting a clean rebuild.
+The installed binary predates the source commit. A rebuild can have different timestamps, revision metadata and hashes.
 
 | Installed application reference | Value |
 | --- | --- |
@@ -29,7 +31,7 @@ The standalone source changes and camera binary were local at handover. This doc
 
 The board printed the ELF prefix. The full hashes come from the local build files. Use `shasum -a 256 build/sprout_camera.bin` from the camera example to check a retained copy.
 
-**Flash layout.** The physical boot log shows a 3 MiB factory partition at `0x10000` and a 24 KiB NVS partition at `0x9000`. The camera example generates a 4 MiB factory partition. The tested application fits both. For an update on this board, flash only the matching application at `0x10000` with whole-chip erase disabled. A fresh installation needs the matching ESP32-S3 bootloader at `0x0`, partition table at `0x8000` and application at `0x10000`. Keep the NVS region intact to retain the hotspot key.
+**Flash layout.** The physical boot log shows a 3 MiB factory partition at `0x10000` and a 24 KiB NVS partition at `0x9000`. The current camera partition table matches the 3 MiB layout. The historical camera example used a 4 MiB factory partition. For an update on this board, flash only the matching application at `0x10000` with whole-chip erase disabled. A fresh installation needs the matching ESP32-S3 bootloader at `0x0`, partition table at `0x8000` and application at `0x10000`. Keep the NVS region intact to retain the hotspot key.
 
 ## Verified installations and trials
 
@@ -52,5 +54,21 @@ Record the operator, date, board revision, build identifier, observed result and
 - [ ] **Camera operator — verify motion and exposure.** Use a well-lit scene, move a coloured target and cover then uncover the lens. Confirm distinct frames and changing brightness. Check red and blue channel order. If frames stay flat, run **Test camera signal** and confirm that normal preview resumes.
 - [ ] **Model reviewer — verify paired output.** Save one `/frame` response locally. Check the first 3,072 bytes as 768 finite little-endian float32 values. Decode the remaining bytes as a JPEG. Change the centre patch and compare successive vectors. Use the original RGB565 crop for numerical reference comparisons because JPEG compression changes pixel values.
 - [ ] **Test operator — verify recovery.** Repeat after three cold boots, reconnect the client and toggle model output. Run a proposed ten-minute preview test. Record frame rate, timeouts, resets, capture and processing times from `Server-Timing`, and any failed sends. Retain a redacted log for each failure.
-- [ ] **Maintainer — make the build reproducible.** Review the local SoftAP source, asynchronous camera worker, dashboard, tests and target defaults. Commit the reviewed sources, resolve the pinned dependencies from a clean checkout and reconcile the partition layouts before publishing a camera release. Document the separate flash offsets, checksum and licenses. Review serial password exposure before distributing devices.
-- [ ] **Project lead — plan the next milestone.** After the S3 preview and feature checks pass, benchmark a pedestrian detector separately. The proposed ESP32-P4X-EYE competition port and handheld Pro enclosure still need independent hardware validation.
+- [ ] **Detection reviewer — test off-centre subjects.** Keep the camera fixed. With consent, test a person on the left, centre and right, then empty scenes containing chairs, posters and shadows. Include bright and dim scenes. Record false positives, missed people, and whether boxes move with their subjects.
+- [ ] **Demo operator — verify controls.** Tap BOOT for the key after startup. Join the hotspot, change the score while a response is in flight, switch to the patch view, and disconnect and rejoin. Confirm old boxes disappear. Check key rotation on a dedicated test board.
+- [ ] **Project lead — confirm competition hardware.** The ESP32-P4X-EYE proposal requires a separate camera, radio and board port. The current pin map, application and test results apply to ESP32-S3 N16R8 with GC2145.
+
+## Scoring a supervised trial
+
+Use [the benchmark](examples/gc2145-camera/tests/bench_camera.py) for transport and per-frame presence checks. Record the firmware revision, threshold, location in frame, lighting and number of independent scenes. Keep the test threshold fixed for held-out scenes. Run `--mode people` separately for each labelled scene. Use only valid responses for the following counts and report failures separately.
+
+| Ground truth | At least one box | Zero boxes |
+| --- | --- | --- |
+| Person present | True positive (TP) | False negative (FN) |
+| Empty | False positive (FP) | True negative (TN) |
+
+For frame-level presence, report precision = TP / (TP + FP) and recall = TP / (TP + FN). Mark a zero denominator as undefined. Consecutive frames from one scene are correlated. For localisation, annotate reference boxes on independent frames and match predictions one-to-one at intersection over union ≥ 0.5. Report unmatched predictions and unmatched references separately. Measure power with a USB meter during idle, preview and detection before making energy claims.
+
+## Build evidence
+
+A managed ESP-IDF 5.5.6 build resolved all six pinned components and produced a 3,108,928-byte application with 36,800 bytes of space in the 3 MiB slot. This is a build measurement and may change with toolchain or revision. The S3 model comes from the component's `models/s3` directory. ESP-DL warned that the model lacks embedded target metadata, so its automatic target check was skipped. Confirm the first inference on hardware. The local build used a temporary host-side component-manager adjustment to read the parent process ID on macOS, where process enumeration was restricted.
