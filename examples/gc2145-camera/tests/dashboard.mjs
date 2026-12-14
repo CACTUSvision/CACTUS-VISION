@@ -18,6 +18,8 @@ const jpeg = Uint8Array.of(255, 216, 255, 217);
 const page = {
   AbortController, Blob, TextDecoder, URL, performance,
   document: {
+    hidden: false,
+    addEventListener(name, fn) { this[name] = fn; },
     getElementById: id => fields[id],
     createElement: () => ({style: {}, append(label) { this.label = label; }})
   },
@@ -81,7 +83,7 @@ assert.match(fields.status.textContent, /Incomplete camera JPEG/);
 // A test clicked mid-preview must wait its turn and return to polling.
 let finishPreview;
 respond = () => new Promise(resolve => { finishPreview = resolve; });
-await advance(1000);
+await advance(2000);
 fields.test.onclick();
 assert.equal(fields.test.disabled, true);
 assert.deepEqual(calls.at(-1), ['/frame', 'GET']);
@@ -128,5 +130,32 @@ await advance(100);
 assert.match(fields.status.textContent, /Invalid person coordinates/);
 assert.equal(fields.boxes.children.length, 0);
 assert.equal(fields.camera.hidden, true);
+// Hide while waiting for a retry. Resume immediately, once, then back off.
+page.document.hidden = true;
+page.document.visibilitychange();
+assert.equal(timers.size, 0);
+const beforeResume = calls.length;
+respond = () => { throw Error('Disconnected'); };
+page.document.hidden = false;
+page.document.visibilitychange();
+page.document.visibilitychange();
+await settle();
+assert.equal(calls.length, beforeResume + 1);
+for (const delay of [2000, 4000, 8000]) await advance(delay);
+respond = () => new Response(jpeg, {headers: {'X-People':'[]'}});
+await advance(8000);
+assert.equal(fields.camera.hidden, false);
+respond = () => new Promise(resolve => { finishPreview = resolve; });
+await advance(100);
+page.document.hidden = true;
+page.document.visibilitychange();
+finishPreview(new Response('Camera busy', {status: 503}));
+await settle();
+assert.equal(timers.size, 0);
+page.document.hidden = false;
+respond = () => { throw Error('Disconnected'); };
+page.document.visibilitychange();
+await settle();
+await advance(2000);
 URL.revokeObjectURL(fields.camera.src);
 console.log('PASS dashboard timeout, retry, paired features, invalid data, sensor test, detection boxes and stale responses');

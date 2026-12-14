@@ -51,6 +51,7 @@ async function request(path, method, timeoutMs) {
 
 let modeVersion = 0;
 let previousTime = 0;
+let retryMs = 1000;
 
 function parseBoxes(header) {
   const boxes = JSON.parse(header);
@@ -147,6 +148,7 @@ async function preview() {
 }
 
 async function refresh() {
+  if (refreshing || (document.hidden && !testPending)) return;
   refreshing = true;
   let delay = 100;
   try {
@@ -163,6 +165,7 @@ async function refresh() {
       }
     } else {
       await preview();
+      retryMs = 1000;
     }
   } catch (error) {
     if (!testPending) {
@@ -170,13 +173,22 @@ async function refresh() {
       el('diagnostics').hidden = false;
       el('camera').hidden = true;
       clearResults();
-      delay = 1000;
+      delay = retryMs;
+      retryMs = Math.min(8000, retryMs * 2);
     }
   } finally {
     refreshing = false;
-    pollingTimer = setTimeout(refresh, testPending ? 0 : delay);
+    if (!document.hidden || testPending)
+      pollingTimer = setTimeout(refresh, testPending ? 0 : delay);
   }
 }
+// Offline Wi-Fi can report navigator.onLine=false. Rely on local HTTP.
+document.addEventListener('visibilitychange', () => {
+  previousTime = 0;
+  if (refreshing || testPending) return;
+  clearTimeout(pollingTimer);
+  if (!document.hidden) refresh();
+});
 function modeChanged() {
   ++modeVersion;
   clearResults();
