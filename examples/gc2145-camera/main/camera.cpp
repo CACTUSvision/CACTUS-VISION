@@ -11,6 +11,7 @@
 #include "lwip/sockets.h"
 #include "gc2145_preview.h"
 #include "img_converters.h"
+#include "jpeg_sink.h"
 #include "nvs_flash.h"
 #include "wifi_ap.h"
 #include <algorithm>
@@ -211,8 +212,7 @@ static esp_err_t frame(httpd_req_t *req)
     }
     const size_t stride = fb->width * 2;
     const size_t crop = ((fb->height - 16) / 2) * stride + (fb->width - 16);
-    uint8_t *jpeg = nullptr;
-    size_t size = 0;
+
     if (with_features && lfm_project(weights, (uintptr_t)weights_end - (uintptr_t)weights,
                                     fb->buf + crop, fb->len - crop, stride,
                                     LFM_RGB565_BE, features, scratch) != 0) {
@@ -221,12 +221,19 @@ static esp_err_t frame(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Patch projection failed");
     }
     const int64_t model_end = esp_timer_get_time();
-    const bool encoded = frame2jpg(fb, 75, &jpeg, &size);
+    // One lifetime buffer for the single worker, same capacity as frame2jpg.
+    // Never fall back to internal RAM. Retry on the next frame after OOM.
+    constexpr size_t capacity = 128 * 1024;
+    static uint8_t *jpeg;
+    if (!jpeg) jpeg = static_cast<uint8_t *>(
+        heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    JpegSink sink{jpeg, capacity};
+    const bool encoded = jpeg && frame2jpg_cb(fb, 75, JpegSink::append, &sink) && !sink.failed;
+    const size_t size = sink.used;
     esp_camera_fb_return(fb);
     adjust_exposure(reading);
     if (!encoded || size < 4 || !jpeg || jpeg[0] != 255 || jpeg[1] != 216 ||
         jpeg[size-2] != 255 || jpeg[size-1] != 217) {
-        free(jpeg);
         ESP_LOGE("sprout", "Invalid JPEG (%u bytes)", (unsigned)size);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Frame encoding failed");
     }
@@ -253,7 +260,6 @@ static esp_err_t frame(httpd_req_t *req)
     } else {
         err = httpd_resp_send(req, reinterpret_cast<const char *>(jpeg), size);
     }
-    free(jpeg);
     if (err == ESP_OK) ++sent;
     static bool logged_preview, logged_features, logged_people;
     bool &logged = with_people ? logged_people : (with_features ? logged_features : logged_preview);
@@ -302,8 +308,26 @@ static esp_err_t sensor_test(httpd_req_t *req)
     return httpd_resp_sendstr(req, report);
 }
 
-static void camera_worker(void *)
+// Allocate camera interrupts from the camera core, away from Wi-Fi on CPU0.
+static void camera_worker(void *parent)
 {
+    auto config = board_profile_camera_config();
+    camera_status = esp_camera_init(&config);
+    ESP_LOGI("sprout", "Camera initialization: %s", esp_err_to_name(camera_status));
+    if (camera_status == ESP_OK) {
+        sensor = esp_camera_sensor_get();
+        if (sensor && sensor->id.PID == GC2145_PID && !configure_metering())
+            ESP_LOGW("sprout", "Could not verify GC2145 metering settings");
+        auto *probe = esp_camera_fb_get();
+        if (valid_frame(probe)) {
+            const auto reading = read_rgb565(probe->buf, probe->width * probe->height);
+            ESP_LOGI("sprout", "Boot RGB565: %s, luma %u..%u", reading.status(), reading.low, reading.high);
+        } else {
+            ESP_LOGW("sprout", "Boot probe returned no complete frame");
+        }
+        if (probe) esp_camera_fb_return(probe);
+    }
+    xTaskNotifyGive(static_cast<TaskHandle_t>(parent));
     httpd_req_t *req;
     for (;;) {
         // Leave the single slot occupied until the operation finishes. A slow
@@ -319,6 +343,8 @@ static void camera_worker(void *)
         }
         xQueueReceive(camera_requests, &req, 0);
         ESP_ERROR_CHECK_WITHOUT_ABORT(httpd_req_async_handler_complete(req));
+        // Allow the idle task to run even with back-to-back HTTP clients.
+        vTaskDelay(1);
     }
 }
 
@@ -334,8 +360,11 @@ static esp_err_t request_camera(httpd_req_t *req)
         return httpd_resp_sendstr(req, "Camera busy");
     }
     httpd_req_t *copy = nullptr;
-    if (httpd_req_async_handler_begin(req, &copy) != ESP_OK)
+    if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
+        ++failed;
+        ESP_LOGE("sprout", "Camera request allocation failed");
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Camera request allocation failed");
+    }
     if (xQueueSend(camera_requests, &copy, 0) != pdTRUE) {
         httpd_req_async_handler_complete(copy);
         return ESP_FAIL;
@@ -355,34 +384,29 @@ extern "C" void app_main()
     if (ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_init()) != ESP_OK) return;
     // Probe camera DMA with the Wi-Fi radio already active.
     if (ESP_ERROR_CHECK_WITHOUT_ABORT(sprout_wifi_start()) != ESP_OK) return;
-    auto config = board_profile_camera_config();
-    camera_status = esp_camera_init(&config);
-    ESP_LOGI("sprout", "Camera initialization: %s", esp_err_to_name(camera_status));
-    if (camera_status == ESP_OK) {
-        sensor = esp_camera_sensor_get();
-        if (sensor && sensor->id.PID == GC2145_PID && !configure_metering())
-            ESP_LOGW("sprout", "Could not verify GC2145 metering settings");
-        auto *probe = esp_camera_fb_get();
-        if (valid_frame(probe)) {
-            const auto reading = read_rgb565(probe->buf, probe->width * probe->height);
-            ESP_LOGI("sprout", "Boot RGB565: %s, luma %u..%u", reading.status(), reading.low, reading.high);
-        } else {
-            ESP_LOGW("sprout", "Boot probe returned no complete frame");
-        }
-        if (probe) esp_camera_fb_return(probe);
-    }
     camera_requests = xQueueCreate(1, sizeof(httpd_req_t *));
-    if (!camera_requests || xTaskCreate(camera_worker, "sprout_capture", 16384, nullptr,
-                                        4, nullptr) != pdPASS) {
+    if (!camera_requests || xTaskCreatePinnedToCore(camera_worker, "sprout_capture", 16384,
+            xTaskGetCurrentTaskHandle(), 4, nullptr, 1) != pdPASS) {
+        if (camera_requests) vQueueDelete(camera_requests);
         ESP_LOGE("sprout", "Insufficient memory for camera worker");
+        sprout_wifi_button(report_health);
         return;
     }
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     httpd_config_t config_http = HTTPD_DEFAULT_CONFIG();
     config_http.lru_purge_enable = true;
     config_http.send_wait_timeout = 3;
     config_http.recv_wait_timeout = 3;
     httpd_handle_t server = nullptr;
-    ESP_ERROR_CHECK(httpd_start(&server, &config_http));
+    // Bound idle half-open sessions when a phone leaves without TCP FIN.
+    config_http.keep_alive_enable = true;
+    config_http.keep_alive_idle = 30;
+    config_http.keep_alive_interval = 5;
+    config_http.keep_alive_count = 3;
+    if (ESP_ERROR_CHECK_WITHOUT_ABORT(httpd_start(&server, &config_http)) != ESP_OK) {
+        sprout_wifi_button(report_health);
+        return;
+    }
     const httpd_uri_t routes[] = {
         {.uri="/", .method=HTTP_GET, .handler=index_page, .user_ctx=nullptr},
         {.uri="/health", .method=HTTP_GET, .handler=health, .user_ctx=nullptr},
@@ -391,7 +415,11 @@ extern "C" void app_main()
         {.uri="/people.jpg", .method=HTTP_GET, .handler=request_camera, .user_ctx=&people},
         {.uri="/sensor-test", .method=HTTP_POST, .handler=request_camera, .user_ctx=nullptr}
     };
-    for (const auto &route : routes) ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route));
-    ESP_LOGI("sprout", "Dashboard ready");
+    bool ready = true;
+    for (const auto &route : routes) {
+        if (ESP_ERROR_CHECK_WITHOUT_ABORT(httpd_register_uri_handler(server, &route)) != ESP_OK)
+            ready = false;
+    }
+    if (ready) ESP_LOGI("sprout", "Dashboard ready");
     sprout_wifi_button(report_health);
 }
