@@ -14,6 +14,7 @@
 #include "nvs_flash.h"
 #include "wifi_ap.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,41 @@ static sensor_t *sensor;
 static int manual_lines;
 static unsigned white_run, settling;
 static QueueHandle_t camera_requests;
+
+static std::atomic<unsigned> sent{}, busy{}, failed{};
+
+// HTTP is independent of the sensor queue. A serial snapshot remains
+// available even when a client cannot reach the server.
+static void health_snapshot(char (&body)[448])
+{
+    sprout_network_t net;
+    sprout_wifi_stats(&net);
+    constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    snprintf(body, sizeof(body),
+             R"({"uptime_ms":%lld,"ap_up":%u,"starts":%u,"stops":%u,"joins":%u,"leaves":%u,)"
+             R"("assignments":%u,"sa_timeouts":%u,"sent":%u,"busy":%u,"errors":%u,)"
+             R"("internal":%u,"min_internal":%u,"largest_internal":%u,"psram":%u})",
+             esp_timer_get_time()/1000, unsigned(net.up), net.starts, net.stops, net.joins, net.leaves,
+             net.leases, net.timeouts, sent.load(), busy.load(), failed.load(),
+             unsigned(heap_caps_get_free_size(internal)), unsigned(heap_caps_get_minimum_free_size(internal)),
+             unsigned(heap_caps_get_largest_free_block(internal)), unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+}
+
+static void report_health()
+{
+    char body[448];
+    health_snapshot(body);
+    ESP_LOGI("sprout", "health %s", body);
+}
+
+static esp_err_t health(httpd_req_t *req)
+{
+    char body[448];
+    health_snapshot(body);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, body);
+}
 
 static bool valid_frame(const camera_fb_t *fb)
 {
@@ -218,6 +254,7 @@ static esp_err_t frame(httpd_req_t *req)
         err = httpd_resp_send(req, reinterpret_cast<const char *>(jpeg), size);
     }
     free(jpeg);
+    if (err == ESP_OK) ++sent;
     static bool logged_preview, logged_features, logged_people;
     bool &logged = with_people ? logged_people : (with_features ? logged_features : logged_preview);
     if (err == ESP_OK && !logged) {
@@ -272,9 +309,12 @@ static void camera_worker(void *)
         // Leave the single slot occupied until the operation finishes. A slow
         // sensor test must not accumulate a backlog of obsolete preview requests.
         if (xQueuePeek(camera_requests, &req, portMAX_DELAY) != pdTRUE) continue;
-        const esp_err_t result = req->method == HTTP_POST ? sensor_test(req) : frame(req);
+        const unsigned before = sent.load();
+        const bool test = req->method == HTTP_POST;
+        const esp_err_t result = test ? sensor_test(req) : frame(req);
+        if (!test && sent.load() == before) ++failed;
         if (result != ESP_OK) {
-            ESP_LOGW("sprout", "%s send failed: %s", req->uri, esp_err_to_name(result));
+            ESP_LOGW("sprout", "Camera send failed: %s", esp_err_to_name(result));
             shutdown(httpd_req_to_sockfd(req), SHUT_RDWR);
         }
         xQueueReceive(camera_requests, &req, 0);
@@ -288,6 +328,7 @@ static esp_err_t request_camera(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected an empty request body");
     // The HTTP server task is the only producer.
     if (uxQueueSpacesAvailable(camera_requests) == 0) {
+        ++busy;
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_hdr(req, "Retry-After", "1");
         return httpd_resp_sendstr(req, "Camera busy");
@@ -311,9 +352,9 @@ static esp_err_t index_page(httpd_req_t *req)
 
 extern "C" void app_main()
 {
-    ESP_ERROR_CHECK(nvs_flash_init());
+    if (ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_init()) != ESP_OK) return;
     // Probe camera DMA with the Wi-Fi radio already active.
-    ESP_ERROR_CHECK(sprout_wifi_start());
+    if (ESP_ERROR_CHECK_WITHOUT_ABORT(sprout_wifi_start()) != ESP_OK) return;
     auto config = board_profile_camera_config();
     camera_status = esp_camera_init(&config);
     ESP_LOGI("sprout", "Camera initialization: %s", esp_err_to_name(camera_status));
@@ -344,6 +385,7 @@ extern "C" void app_main()
     ESP_ERROR_CHECK(httpd_start(&server, &config_http));
     const httpd_uri_t routes[] = {
         {.uri="/", .method=HTTP_GET, .handler=index_page, .user_ctx=nullptr},
+        {.uri="/health", .method=HTTP_GET, .handler=health, .user_ctx=nullptr},
         {.uri="/capture.jpg", .method=HTTP_GET, .handler=request_camera, .user_ctx=nullptr},
         {.uri="/frame", .method=HTTP_GET, .handler=request_camera, .user_ctx=&projection},
         {.uri="/people.jpg", .method=HTTP_GET, .handler=request_camera, .user_ctx=&people},
@@ -351,5 +393,5 @@ extern "C" void app_main()
     };
     for (const auto &route : routes) ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route));
     ESP_LOGI("sprout", "Dashboard ready");
-    sprout_wifi_button();
+    sprout_wifi_button(report_health);
 }

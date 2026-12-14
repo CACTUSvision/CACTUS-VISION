@@ -1,0 +1,8 @@
+menu "Sprout camera"
+    config SPROUT_HT20
+        bool "Limit the standalone access point to 20 MHz"
+        default y
+        help
+            Keep channel 1 and WPA2/PMF unchanged. Disable only for a
+            controlled comparison with ESP-IDF's default bandwidth.
+endmenu
