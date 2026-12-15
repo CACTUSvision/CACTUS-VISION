@@ -1,6 +1,6 @@
 # Sprout verification record
 
-Each row identifies what was actually observed and the evidence for that result. The downloadable root firmware is the patch self-test. The GC2145 example is a separate hardware trial.
+Each row identifies what was actually observed and the evidence for that result. The [camera package](../firmware/CAMERA.md) and the [standalone self-test](../firmware/FLASHING.md) are separate installations.
 
 | Trial | Verified result | Evidence and scope |
 | --- | --- | --- |
@@ -11,9 +11,17 @@ Each row identifies what was actually observed and the evidence for that result.
 | Sprout direct-DMA access-point image | esptool wrote 2,160,320 bytes at offset zero and verified them. In the associated trial the web page displayed a decoded, nearly white preview. | Image SHA-256 `215af2d0367f5d885fec909f97544d8215e016aaf45ebdea7f1744a36843660e` identifies the merged BIN. A successful flash and a decodable frame do not establish usable optics or changing video. |
 | GC2145 camera and router trial | On three physical-board boots, the camera returned a complete 38,400-byte RGB565 frame. Two boots reached router association, received DHCP and logged a dashboard URL. | [Station example at the archived revision](https://github.com/CACTUSvision/CACTUS-VISION/tree/730586262a89abdec5f0b13ab9833da731edc200/examples/gc2145-camera) and redacted observations below. JPEG encoding was also checked on synthetic RGB565 fixtures, separately from the physical board. Live viewing and paired feature delivery on the LAN remain open in [issue #1](https://github.com/CACTUSvision/CACTUS-VISION/issues/1). |
 
+## Camera app update on 15 December 2026
+
+On macOS, esptool 4.14.0 identified an ESP32-S3 revision 0.2 with 8 MiB PSRAM. The operator backed up 32,768 bytes from `0x8000` and the 3 MiB app slot from `0x10000`. The partition table matched the camera package byte for byte.
+
+The [bdf58eb camera app](../firmware/CAMERA.md) was written at `0x10000` (3,108,928 bytes). The transcript showed `Hash of data verified.` and `Hard resetting via RTS pin...`. The packaged app SHA-256 is `3eb5ec5a4a200d70364ee5d7f591865a4d9bf60605f5ed183babfeaf1ca34d3a`.
+
+An earlier boot of this revision reported GC2145 initialization, an RGB565 frame, dashboard startup and a DHCP lease before a disconnect with reason 209. [Issue #7](https://github.com/CACTUSvision/CACTUS-VISION/issues/7) tracks that failure. The reinstall transcript ends at reset. The merged image was checked offline. Browser flashing, sustained Wi-Fi, live detection and continuous preview still need physical verification.
+
 ## Standalone hotspot trial and detector build
 
-On 13 December 2026, the board running the [standalone source baseline](https://github.com/CACTUSvision/CACTUS-VISION/tree/35af8dfe99547fad420b6593b158220691689909/examples/gc2145-camera) reported the ELF prefix `e6554bb33`, started DHCP, detected the GC2145, enabled direct PSRAM DMA and returned a complete RGB565 boot frame with luma 0–53. The HTTP server reported ready at 2.18 seconds. The [handover](../handover.md) contains the build fingerprints and follow-up tests. The subsequent detector build has separate host and compile evidence.
+On 13 December 2026, the board running the [standalone source baseline](https://github.com/CACTUSvision/CACTUS-VISION/tree/35af8dfe99547fad420b6593b158220691689909/examples/gc2145-camera) reported the ELF prefix `e6554bb33`, started DHCP, detected the GC2145, enabled direct PSRAM DMA and returned a complete RGB565 boot frame with luma 0–53. The HTTP server reported ready at 2.18 seconds. The [handover](../handover.md) contains the build fingerprints and follow-up tests. The subsequent detector build also has the app update evidence above.
 
 ## Identifying the earlier physical router trial
 

@@ -1,5 +1,7 @@
 # Offline person detection on ESP32-S3 N16R8
 
+**Installing on a board?** [Download the prebuilt camera firmware and follow the setup guide](../../firmware/CAMERA.md). The build steps below are for developers.
+
 The camera creates its own WPA2 network at startup. An earlier router-based build captured complete 160 × 120 RGB565 frames on three boots. See the [trial record](../../docs/verified-trials.md) for that hardware history.
 
 ## Hardware

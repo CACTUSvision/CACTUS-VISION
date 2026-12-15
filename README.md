@@ -4,18 +4,39 @@
 
 Cactus Vision is an offline camera experiment for an ESP32-S3 N16R8 with a GC2145 sensor. A phone connected to the board's own Wi-Fi can request a camera preview, full-frame person detection, or a numerical inspection of a small image patch.
 
-| What you want to run | Where to start | Evidence |
+## Install the camera
+
+Use an **ESP32-S3 N16R8** with the [GC2145 M21-45 wiring](examples/gc2145-camera/README.md#hardware), a USB data cable and desktop Chrome or Edge. No compiler or ESP-IDF setup is needed.
+
+1. **[Download Sprout-GC2145.zip](firmware/Sprout-GC2145.zip?raw=true)** and unzip it. Connect the board's **USB-UART** port and close other serial monitors.
+2. Open [Espressif’s web flasher](https://espressif.github.io/esptool-js/), click **Connect** and select the board. Add **one** file from the table below. Leave **Erase All** off.
+3. Click **Program**, wait for verification and disconnect the flasher. Open a serial monitor at **115200 baud** and tap **RESET**.
+4. When you see `Dashboard ready`, tap **BOOT** briefly for the password. Join `Cactus-Vision-XXXX`, stay connected without internet and open **[192.168.4.1](http://192.168.4.1/)**.
+
+| Your board | Select this file | Address |
 | --- | --- | --- |
-| **Camera and people demo** | [Build the camera application](examples/gc2145-camera/). Its application BIN goes at `0x10000` on a compatible installation. | Cross-compiled for ESP32-S3. The earlier hotspot build captured a boot frame on hardware. The detector and sustained streaming await a physical trial. |
-| **Projection self-test** | [Download and flash the self-test](firmware/FLASHING.md). Its merged BIN goes at `0x0`. | Five host fixtures and an ESP32-S3 QEMU boot. |
+| New board or intentional reinstall that replaces firmware **and settings** | `Sprout-Full-0x0.bin` | `0x0` |
+| Existing Sprout camera with a matching 3 MiB factory slot | `Sprout-App-0x10000.bin` | `0x10000` |
+
+Back up any firmware and settings you need first. Use these images only with secure boot and flash encryption disabled. If unsure which layout you have, see the [install guide](firmware/CAMERA.md) for a read-only check, Mac commands and troubleshooting.
+
+**Test status** — The app write passed hash verification on an ESP32-S3 using macOS. The full image was checked offline. [Wi-Fi stability](https://github.com/CACTUSvision/CACTUS-VISION/issues/7), sustained preview and live detection still need confirmation.
+
+## What the camera does
 
 **Detect people** runs Espressif's pretrained ESPDet-Pico on the entire 160 × 120 frame. The dashboard displays a box and score for each returned detection. **Sprout centre patch** uses Liquid AI's LFM2-VL-450M patch projection to convert the central 16 × 16 pixels into 768 features. These are independent modes. The project implements the camera pipeline, embedded projection, request handling, visualisation and validation tools. Both sets of weights come from upstream providers.
 
 See the [handover](handover.md) for the supervised demo protocol and [trial history](docs/verified-trials.md) for earlier results.
 
-## Standalone projection self-test
+[Build the camera from source](examples/gc2145-camera/README.md#build) · [Camera firmware notices](NOTICE.md) · [Model license](LICENSE-model.txt)
 
-The remaining instructions on this page apply to the self-test. Flashing the merged self-test replaces an installed camera application.
+## Optional projection self-test
+
+<details>
+<summary>Show the standalone numerical test instructions (replaces the camera app)</summary>
+
+
+These instructions apply only to the self-test. Flashing the merged self-test replaces an installed camera application.
 
 | Release detail | Value |
 | --- | --- |
@@ -107,8 +128,10 @@ Replace `YOUR_SERIAL_PORT` with your board’s port. Exit the IDF monitor with *
 - **Flasher stays at “Connecting”.** Hold **BOOT**, tap **EN/RST**, release **BOOT**, then retry. Close any program that holds the serial port.
 - **Write succeeded but the monitor is blank.** Release the flashing port, open UART0 through the board’s serial bridge at 115200, and tap reset. On a dual-port board the native USB-JTAG port and the UART bridge can appear as different devices.
 
+</details>
+
 ## License and contributions
 
-Original Sprout implementation and documentation are released under the [MIT License](LICENSE). The extracted model tensors are from Liquid AI and carry the [LFM Open License v1.0](LICENSE-model.txt). See the [model attribution](NOTICE.md) and [firmware component notices](THIRD_PARTY_NOTICES.md). Maintainers can reproduce the downloadable ZIP from the repository root with `python3 tools/package_firmware.py`.
+Original Sprout implementation and documentation are released under the [MIT License](LICENSE). The extracted model tensors are from Liquid AI and carry the [LFM Open License v1.0](LICENSE-model.txt). See the [model attribution](NOTICE.md) and [firmware component notices](THIRD_PARTY_NOTICES.md). Maintainers can reproduce the standalone self-test ZIP from the repository root with `python3 tools/package_firmware.py`.
 
-Board test reports and pull requests are welcome. For a hardware report, include your board revision, USB interface, firmware checksum, and the serial output after reset.
+Board test reports and pull requests are welcome. For a hardware report, include your board revision, USB interface, firmware checksum, and serial output with Wi-Fi passwords and device identifiers removed.
