@@ -2,12 +2,12 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>SPROUT 2.1 · Camera</title>
+<title>SPROUT 2.1.1 · Camera</title>
 <style>
 *{box-sizing:border-box}body{font:16px system-ui;color:#e7efe9;background:#111714;max-width:760px;margin:1.2rem auto;padding:0 1rem}
 h1{font-size:1.3rem}figure{position:relative;aspect-ratio:4/3;margin:0;background:#080b09}
-img{width:100%;height:100%;display:block}i{position:absolute;left:45%;top:43.3333%;width:10%;height:13.3333%;outline:2px solid #a9ff67}
-[hidden]{display:none}p{margin:.7rem 0}a,summary{color:#b1eaaa}button{padding:.45rem .7rem;font:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem}
+#camera{width:100%;height:100%;display:block}i{position:absolute;left:45%;top:43.3333%;width:10%;height:13.3333%;outline:2px solid #a9ff67}
+[hidden]{display:none!important}p{margin:.7rem 0}a,summary{color:#b1eaaa}button{padding:.45rem .7rem;font:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem}
 figure{overflow:hidden;border-radius:10px}
 #boxes{position:absolute;inset:0;pointer-events:none}
 .person{position:absolute;outline:2px solid #acff76}
@@ -27,13 +27,12 @@ button{background:#acff76;color:#112016;cursor:pointer}button:disabled{opacity:.
 #transfer{border-top:1px solid #35463c;padding-top:.8rem}
 #import{max-width:100%}#history{overflow-wrap:anywhere}
 </style>
-<nav><strong>SPROUT <small>2.1</small></strong><a id="switch" href="/learn">Colour lab ↗</a></nav>
+<nav><strong>SPROUT <small>2.1.1</small></strong><a id="switch" href="/learn">Colour lab ↗</a></nav>
 <p id="network">Direct Wi-Fi · 192.168.4.1</p>
 <h1 id="title">Live tracking</h1>
 <p id="hint">Tap a distinctive patch to follow it and trace its path.</p>
 
-<figure><img id="camera" alt="GC2145 camera view" hidden><i id="crop" hidden></i><div id="boxes"></div><canvas id="trace" width="640" height="480"></canvas></figure>
-<canvas hidden id="pixels" width="160" height="120"></canvas>
+<figure><canvas id="camera" width="160" height="120" role="img" aria-label="GC2145 camera view" hidden></canvas><i id="crop" hidden></i><div id="boxes"></div><canvas id="trace" width="640" height="480"></canvas></figure>
 <section>
 <div class="controls"><b id="chip"></b><strong id="colour">Waiting…</strong><span id="motion"></span><button id="reset">Clear target</button></div>
 <form id="lesson" hidden>
@@ -70,7 +69,7 @@ const palette = [
   ['Beige',225,205,165]
 ];
 let examples = [], frame, target, frozen;
-const ctx = el('pixels').getContext('2d',{willReadFrequently:true});
+const ctx = el('camera').getContext('2d',{willReadFrequently:true});
 const overlay = el('trace').getContext('2d');
 function validExample(row) {
   return Array.isArray(row) && row.length===4 && typeof row[0]==='string' &&
@@ -166,14 +165,22 @@ function patch(data,x,y) {
   }
   return result;
 }
-// Compare in place, avoiding a fresh array at every search position.
-function difference(data,x,y,ref) {
+// Fixed patch offsets and motion penalties for the largest search window.
+const offsets = new Int32Array(49);
+const penalty = new Float64Array(61*61);
+for(let j=-6,k=0;j<=6;j+=2) for(let i=-6;i<=6;i+=2) offsets[k++]=4*(j*160+i);
+for(let y=-30;y<=30;y++) for(let x=-30;x<=30;x++)
+  penalty[(y+30)*61+x+30]=.18*Math.hypot(x,y);
+function difference(data,x,y,ref,limit) {
+  const base=4*(y*160+x);
   let error=0, k=0;
-  for(let j=-6;j<=6;j+=2) for(let i=-6;i<=6;i+=2) {
-    const offset=4*((y+j)*160+x+i);
-    for(let c=0;c<3;c++) error+=Math.abs(data[offset+c]-ref[k++]);
+  for(let n=0;n<49;n++) {
+    const p=base+offsets[n];
+    error+=Math.abs(data[p]-ref[k++])+Math.abs(data[p+1]-ref[k++])+Math.abs(data[p+2]-ref[k++]);
+    // An abandoned candidate can neither win nor cause ambiguity.
+    if((n & 7)===7 && error>limit) return Infinity;
   }
-  return error/ref.length;
+  return error/147;
 }
 function textured(ref) {
   for(let i=3;i<ref.length;i++) if(Math.abs(ref[i]-ref[i%3])>24) return true;
@@ -185,18 +192,19 @@ function follow(data,t) {
   const radius = t.missed ? 30 : 18;
   const left=Math.max(6,t.x-radius), right=Math.min(153,t.x+radius);
   const top=Math.max(6,t.y-radius), bottom=Math.min(113,t.y+radius);
-  let best=Infinity, point;
+  const maximum=t.missed ? 23 : 34;
+  let best=Infinity, point, limit=(maximum+2.001)*147;
   for(let y=top;y<=bottom;y++) for(let x=left;x<=right;x++) {
-    const error=difference(data,x,y,t.template);
+    const error=difference(data,x,y,t.template,limit);
     scores[y*160+x]=error;
-    const score=error+.18*Math.hypot(x-t.x,y-t.y);
-    if(score<best) { best=score; point={x,y}; }
+    const score=error+penalty[(y-t.y+30)*61+x-t.x+30];
+    if(score<best) { best=score; point={x,y}; limit=Math.min(limit,(best+2.001)*147); }
   }
-  if(best>(t.missed ? 23 : 34)) { t.missed++; return; }
+  if(best>maximum) { t.missed++; return; }
   // Reject competing matches away from the selected feature.
-  const limit=scores[point.y*160+point.x]+2;
+  const ambiguity=scores[point.y*160+point.x]+2;
   for(let y=top;y<=bottom;y++) for(let x=left;x<=right;x++) {
-    if((x-point.x)**2+(y-point.y)**2>100 && scores[y*160+x]<=limit) {
+    if((x-point.x)**2+(y-point.y)**2>100 && scores[y*160+x]<=ambiguity) {
       t.missed++;
       return;
     }
@@ -247,6 +255,7 @@ el('reset').onclick = () => {
   frozen=target=null;
   el('save').disabled=true;
   if(frame) render();
+  resumePreview();
 };
 el('lesson').onsubmit = event => {
   event.preventDefault();
@@ -267,7 +276,7 @@ if(lab) {
 loadExamples();
 window.onstorage=loadExamples;
 
-let previous, pollingTimer, refreshing = false, testPending = false;
+let pollingTimer, refreshing = false, testPending = false;
 const labels = {scene:'Live camera', white:'Camera pixels are nearly all white. Point the lens at a darker object.',
   dark:'The camera is returning a dark frame.', flat:'The camera is returning a nearly uniform frame.'};
 async function request(path, method, timeoutMs) {
@@ -275,7 +284,11 @@ async function request(path, method, timeoutMs) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(path, {method, headers:{'X-Sprout':'2'}, cache:'no-store', signal:controller.signal});
-    if (!res.ok) throw Error(await res.text() || 'HTTP ' + res.status);
+    if (!res.ok) {
+      const error = Error(await res.text() || 'HTTP ' + res.status);
+      error.status = res.status;
+      throw error;
+    }
     const body = await res.arrayBuffer();
     return {body, headers:res.headers};
   } catch (error) {
@@ -287,7 +300,12 @@ async function request(path, method, timeoutMs) {
 }
 
 let modeVersion = 0;
-let previousTime = 0;
+let previousTime = 0, meanInterval = 0;
+// One outstanding frame, paced from request start. Do not add an idle
+// interval after a slow capture or inference. Hidden/frozen tabs do no I/O.
+function frameDelay(elapsed) {
+  return Math.max(0, Math.ceil(40 - elapsed));
+}
 
 function parseBoxes(header) {
   const boxes = JSON.parse(header);
@@ -322,7 +340,7 @@ function clearResults() {
   el('metrics').textContent = '';
   el('crop').hidden = true;
   el('features').textContent = '';
-  previousTime = 0;
+  previousTime = meanInterval = 0;
 }
 
 async function preview() {
@@ -351,27 +369,32 @@ async function preview() {
       return value.toFixed(4);
     }).join(', ');
   }
-  const url = URL.createObjectURL(new Blob([bytes.subarray(offset)], {type:'image/jpeg'}));
+  const blob = new Blob([bytes.subarray(offset)], {type:'image/jpeg'});
+  let next, url;
   try {
-    const next = new Image();
-    next.src = url;
-    await next.decode();
-    if (testPending || version !== modeVersion) return;
-    if (frozen) return;
+    if(typeof createImageBitmap === 'function') {
+      next = await createImageBitmap(blob);
+    } else {
+      next = new Image();
+      next.src = url = URL.createObjectURL(blob);
+      await next.decode();
+    }
+    if(testPending || version!==modeVersion || frozen || document.hidden) return;
     processFrame(next);
-    el('camera').src = url;
-    el('camera').hidden = false;
-    if (previous) URL.revokeObjectURL(previous);
-    previous = url;
+    el('camera').hidden=false;
   } finally {
-    if (previous !== url) URL.revokeObjectURL(url);
+    next?.close?.();
+    if(url) URL.revokeObjectURL(url);
   }
   el('boxes').replaceChildren(...boxes.map(personBox));
   el('count').textContent = detect ? 'People detected · ' + boxes.length : '';
   const now = performance.now();
   const metrics = [];
-  if (previousTime && now > previousTime)
-    metrics.push((1000 / (now - previousTime)).toFixed(1) + ' displayed fps');
+  if (previousTime && now > previousTime) {
+    const dt = now - previousTime;
+    meanInterval = meanInterval && dt<1000 ? .8*meanInterval+.2*dt : dt;
+    metrics.push((1000/meanInterval).toFixed(1) + ' displayed fps');
+  }
   previousTime = now;
   const timing = headers.get('Server-Timing') || '';
   const duration = /model;dur=(\d+)/.exec(timing);
@@ -389,7 +412,8 @@ async function preview() {
 
 async function refresh() {
   refreshing = true;
-  let delay = frozen || document.hidden ? 500 : 100;
+  const started = performance.now();
+  let delay;
   try {
     if (testPending) {
       try {
@@ -406,7 +430,11 @@ async function refresh() {
       await preview();
     }
   } catch (error) {
-    if (!testPending && !frozen) {
+    if(error.status===503 && !testPending && !frozen && frame) {
+      // Hold the last matched frame while another request owns the camera.
+      el('status').textContent='Camera busy · Preview paused';
+      delay=1000;
+    } else if (!testPending && !frozen) {
       frame = target = null;
       el('network').textContent='Waiting for camera connection…';
       overlay.clearRect(0,0,640,480);
@@ -421,9 +449,20 @@ async function refresh() {
     }
   } finally {
     refreshing = false;
-    pollingTimer = setTimeout(refresh, testPending ? 0 : delay);
+    if(testPending) delay=0;
+    else if(frozen || document.hidden) {
+      previousTime = meanInterval = 0;
+      delay=500;
+    } else if(delay===undefined) delay=frameDelay(performance.now()-started);
+    pollingTimer = setTimeout(refresh, delay);
   }
 }
+function resumePreview() {
+  if(refreshing || document.hidden || frozen) return;
+  clearTimeout(pollingTimer);
+  pollingTimer=setTimeout(refresh,0);
+}
+document.onvisibilitychange=resumePreview;
 function modeChanged() {
   ++modeVersion;
   clearResults();
@@ -441,8 +480,8 @@ el('model').ontoggle = () => {
 };
 el('test').onclick = () => {
   clearResults();
-  el('reset').onclick();
   testPending = true;
+  el('reset').onclick();
   el('test').disabled = true;
   el('status').textContent = 'Testing the sensor signal…';
   if (!refreshing) {

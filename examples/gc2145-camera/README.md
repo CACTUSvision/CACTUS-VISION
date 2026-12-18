@@ -1,6 +1,6 @@
-# SPROUT 2.1.0 · ESP32-S3 N16R8
+# SPROUT 2.1.1 · ESP32-S3 N16R8
 
-See [the hotspot firmware guide](../../firmware/v2.1.0/FLASHING.md) for downloads, login, colour learning and selective tracking. This version runs in access point mode only.
+See [the hotspot firmware guide](../../firmware/v2.1.1/FLASHING.md) for downloads, login, colour learning and selective tracking. This version runs in access point mode only.
 
 The camera creates its own WPA2 network at startup. An earlier router-based build captured complete 160 × 120 RGB565 frames on three boots. See the [trial record](../../docs/verified-trials.md) for that hardware history.
 

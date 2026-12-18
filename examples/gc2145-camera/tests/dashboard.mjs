@@ -16,7 +16,7 @@ const calls = [];
 let respond;
 const jpeg = Uint8Array.of(255, 216, 255, 217);
 const page = {
-  AbortController, Blob, TextDecoder, URL, performance,
+  AbortController, Blob, TextDecoder, URL, performance:{now:()=>100},
   document: {
     getElementById: id => fields[id],
     createElement: () => ({style: {}, append(label) { this.label = label; }})
@@ -32,7 +32,7 @@ const page = {
 
 const canvas = {drawImage(){},getImageData(){return {data:new Uint8Array(76800)}},
   clearRect(){},beginPath(){},lineTo(){},stroke(){},strokeRect(){}};
-fields.trace.getContext = fields.pixels.getContext = () => canvas;
+fields.trace.getContext = fields.camera.getContext = () => canvas;
 fields.chip.style = {};
 fields.history.replaceChildren = () => {};
 const storage = new Map();
@@ -71,14 +71,14 @@ packet.set(jpeg, 768 * 4);
 const vector = new DataView(packet.buffer);
 vector.setFloat32(767 * 4, 1.25, true);
 respond = () => new Response(packet);
-await advance(100);
+await advance(40);
 assert.deepEqual(calls.at(-1), ['/frame', 'GET']);
 assert.equal(fields.features.textContent.split(', ').length, 768);
 assert.match(fields.features.textContent, /1\.2500$/);
 assert.equal(fields.crop.hidden, false);
 
 vector.setFloat32(0, NaN, true);
-await advance(100);
+await advance(40);
 assert.match(fields.status.textContent, /Invalid feature/);
 assert.equal(fields.features.textContent, '');
 assert.equal(fields.crop.hidden, true);
@@ -102,7 +102,7 @@ assert.equal(fields.report.textContent, 'Test complete');
 assert.equal(fields.test.disabled, false);
 fields.model.open = false;
 respond = () => new Response(jpeg);
-await advance(100);
+await advance(40);
 assert.deepEqual(calls.at(-1), ['/capture.jpg', 'GET']);
 assert.equal(fields.camera.hidden, false);
 // The rightmost detection is outside the Sprout centre crop.
@@ -112,7 +112,7 @@ respond = () => new Response(jpeg, {headers: {
   'X-People': '[[120,12,159,119,87]]',
   'Server-Timing': 'capture;dur=2, process;dur=130, model;dur=112'
 }});
-await advance(100);
+await advance(40);
 assert.deepEqual(calls.at(-1), ['/people.jpg?threshold=70', 'GET']);
 assert.equal(fields.boxes.children[0].style.left, '75%');
 assert.equal(fields.boxes.children[0].style.width, '25%');
@@ -120,7 +120,7 @@ assert.equal(fields.boxes.children[0].label.textContent, 'Person 87%');
 assert.match(fields.metrics.textContent, /112 ms/);
 
 respond = () => new Promise(resolve => { finishPreview = resolve; });
-await advance(100);
+await advance(40);
 fields.threshold.value = '85';
 fields.threshold.oninput();
 finishPreview(new Response(jpeg, {headers: {'X-People': '[[0,0,159,119,71]]'}}));
@@ -128,15 +128,15 @@ await settle();
 assert.equal(fields.boxes.children.length, 0);
 
 respond = () => new Response(jpeg, {headers: {'X-People': '[]'}});
-await advance(100);
+await advance(40);
 assert.deepEqual(calls.at(-1), ['/people.jpg?threshold=85', 'GET']);
 assert.match(fields.count.textContent, /0$/);
 respond = () => new Response(jpeg, {headers: {'X-People': '[[0,0,160,120,95]]'}});
-await advance(100);
+await advance(40);
 assert.match(fields.status.textContent, /Invalid person coordinates/);
 assert.equal(fields.boxes.children.length, 0);
 assert.equal(fields.camera.hidden, true);
-URL.revokeObjectURL(fields.camera.src);
+
 console.log('PASS dashboard timeout, retry, paired features, invalid data, sensor test, detection boxes and stale responses');
 
 const run = code => runInNewContext(code,page);
@@ -184,3 +184,26 @@ respond = () => new Response(jpeg);
 await advance(1000);
 assert.match(fields.network.textContent,/192\.168\.4\.1/);
 console.log('PASS low texture, reacquisition, ambiguity, loss cutoff, lesson validation and direct Wi-Fi');
+
+assert.equal(run('frameDelay(0)'),40);
+assert.equal(run('frameDelay(24)'),16);
+assert.equal(run('frameDelay(92)'),0);
+let closed=0;
+page.createImageBitmap=async()=>({close(){closed++;}});
+await advance(40);
+assert.equal(closed,1);
+respond=()=>new Response('Camera busy',{status:503});
+await advance(40);
+assert.equal(fields.camera.hidden,false);
+assert.match(fields.status.textContent,/paused/);
+const before=calls.length;
+page.document.hidden=true;
+await advance(1000);
+await advance(500);
+assert.equal(calls.length,before);
+page.document.hidden=false;
+page.document.onvisibilitychange();
+respond=()=>new Response(jpeg);
+await advance(0);
+assert.equal(closed,2);
+console.log('PASS adaptive pacing, bitmap cleanup, busy frame retention and tab resume');

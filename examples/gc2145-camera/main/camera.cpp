@@ -11,6 +11,7 @@
 #include "lwip/sockets.h"
 #include "gc2145_preview.h"
 #include "img_converters.h"
+#include "jpeg_buffer.h"
 #include "nvs_flash.h"
 #include "wifi_ap.h"
 #include <algorithm>
@@ -175,8 +176,7 @@ static esp_err_t frame(httpd_req_t *req)
     }
     const size_t stride = fb->width * 2;
     const size_t crop = ((fb->height - 16) / 2) * stride + (fb->width - 16);
-    uint8_t *jpeg = nullptr;
-    size_t size = 0;
+
     if (with_features && lfm_project(weights, (uintptr_t)weights_end - (uintptr_t)weights,
                                     fb->buf + crop, fb->len - crop, stride,
                                     LFM_RGB565_BE, features, scratch) != 0) {
@@ -185,12 +185,17 @@ static esp_err_t frame(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Patch projection failed");
     }
     const int64_t model_end = esp_timer_get_time();
-    const bool encoded = frame2jpg(fb, 75, &jpeg, &size);
+    // A single worker serializes capture through send. Retain the output buffer
+    // in external RAM so the heap need not find 128 KiB for each frame.
+    constexpr size_t capacity = 128 * 1024;
+    static uint8_t *jpeg = nullptr;
+    if (!jpeg) jpeg = static_cast<uint8_t *>(heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    JpegBuffer encoded{jpeg, capacity};
+    const bool ok = jpeg && frame2jpg_cb(fb, 75, JpegBuffer::append, &encoded);
     esp_camera_fb_return(fb);
     adjust_exposure(reading);
-    if (!encoded || size < 4 || !jpeg || jpeg[0] != 255 || jpeg[1] != 216 ||
-        jpeg[size-2] != 255 || jpeg[size-1] != 217) {
-        free(jpeg);
+    const size_t size = encoded.size;
+    if (!ok || !encoded.complete()) {
         ESP_LOGE("sprout", "Invalid JPEG (%u bytes)", (unsigned)size);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Frame encoding failed");
     }
@@ -217,7 +222,6 @@ static esp_err_t frame(httpd_req_t *req)
     } else {
         err = httpd_resp_send(req, reinterpret_cast<const char *>(jpeg), size);
     }
-    free(jpeg);
     static bool logged_preview, logged_features, logged_people;
     bool &logged = with_people ? logged_people : (with_features ? logged_features : logged_preview);
     if (err == ESP_OK && !logged) {
