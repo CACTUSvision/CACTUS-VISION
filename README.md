@@ -1,4 +1,12 @@
-# CACTUS VISION · Sprout
+# CACTUS VISION · SPROUT 2.1.0
+
+**[Download SPROUT 2.1.0 for ESP32-S3](https://github.com/CACTUSvision/CACTUS-VISION/raw/main/firmware/v2.1.0/SPROUT-2.1.0-ESP32S3.zip)** · [Flashing guide](firmware/v2.1.0/FLASHING.md)
+
+The GC2145 camera creates its own WPA2 hotspot, **Cactus-Vision-XXXX**.
+Join it and open [the dashboard](http://192.168.4.1/) or [Colour lab](http://192.168.4.1/learn).
+Tap BOOT after startup to see both passwords at 115200 baud. The username is **sprout**.
+For a compatible v2.0 upgrade flash the app at `0x10000`. For blank boards use the full image at `0x0`.
+The full image replaces device settings. Pick only one method.
 
 <img src="assets/sprout-mascot.png" alt="Sprout, a green pixel-art cactus waving with one camera-lens eye" width="160" height="160">
 

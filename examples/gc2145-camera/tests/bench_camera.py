@@ -1,5 +1,7 @@
 """Measure a running Sprout board. Only aggregate numbers leave the process."""
 import argparse
+from base64 import b64encode
+from getpass import getpass
 from collections import Counter
 import hashlib
 from http.client import HTTPConnection, HTTPException
@@ -45,7 +47,7 @@ def validate(mode, body, headers, threshold):
     return digest, len(boxes), int(timing.group(1)), heap
 
 
-def measure(host, mode, samples, threshold):
+def measure(host, mode, samples, threshold, auth):
     path = {"preview": "/capture.jpg", "patch": "/frame",
             "people": f"/people.jpg?threshold={threshold}"}[mode]
     connection = HTTPConnection(host, timeout=8)
@@ -56,7 +58,7 @@ def measure(host, mode, samples, threshold):
     for _ in range(samples):
         try:
             before = time.monotonic()
-            connection.request("GET", path)
+            connection.request("GET", path, headers={"Authorization": auth})
             response = connection.getresponse()
             if response.status != 200:
                 raise ValueError(f"HTTP {response.status}")
@@ -95,6 +97,8 @@ if __name__ == "__main__":
     if args.samples < 1 or not 20 <= args.threshold <= 95:
         parser.error("Use a positive sample count and threshold from 20 through 95")
     modes = ["preview", "patch", "people"] if args.mode == "all" else [args.mode]
-    reports = [measure(args.host, mode, args.samples, args.threshold) for mode in modes]
+    password = getpass("SPROUT camera password (tap BOOT for serial output): ")
+    auth = "Basic " + b64encode(("sprout:" + password).encode()).decode("ascii")
+    reports = [measure(args.host, mode, args.samples, args.threshold, auth) for mode in modes]
     print(json.dumps(reports, indent=2))
     raise SystemExit(int(any(r["errors"] for r in reports)))

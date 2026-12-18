@@ -5,4 +5,4 @@ idf_component_register(
     EMBED_FILES "${sprout_model}/projection.bin"
     EMBED_TXTFILES "index.html"
     REQUIRES esp_http_server esp_wifi esp_netif esp_event nvs_flash esp_timer lwip
-    PRIV_REQUIRES esp_driver_gpio espressif__esp32-camera espressif__esp_jpeg bootloader_support espressif__pedestrian_detect)
+    PRIV_REQUIRES mbedtls esp_driver_gpio espressif__esp32-camera espressif__esp_jpeg bootloader_support espressif__pedestrian_detect)

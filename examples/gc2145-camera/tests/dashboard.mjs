@@ -30,6 +30,14 @@ const page = {
   }
 };
 
+const canvas = {drawImage(){},getImageData(){return {data:new Uint8Array(76800)}},
+  clearRect(){},beginPath(){},lineTo(){},stroke(){},strokeRect(){}};
+fields.trace.getContext = fields.pixels.getContext = () => canvas;
+fields.chip.style = {};
+fields.history.replaceChildren = () => {};
+const storage = new Map();
+Object.assign(page,{window:{},location:{pathname:'/'},
+  localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}});
 async function advance(ms) {
   assert.deepEqual([...timers.values()], [ms]);
   const [fn] = timers.keys();
@@ -130,3 +138,49 @@ assert.equal(fields.boxes.children.length, 0);
 assert.equal(fields.camera.hidden, true);
 URL.revokeObjectURL(fields.camera.src);
 console.log('PASS dashboard timeout, retry, paired features, invalid data, sensor test, detection boxes and stale responses');
+
+const run = code => runInNewContext(code,page);
+run(`
+  function synthetic(x) {
+    const data = new Uint8Array(160*120*4);
+    for(let i=-5;i<=5;i++) for(let j=-5;j<=5;j++)
+      data[((60+j)*160+x+i)*4]=255;
+    return data;
+  }
+  const tracked = {x:60,y:60,template:patch(synthetic(60),60,60),path:[],missed:0};
+  follow(synthetic(72),tracked);
+`);
+assert.equal(run('tracked.x'),72);
+assert.equal(run('tracked.path.length'),1);
+run('follow(new Uint8Array(76800),tracked)');
+assert.equal(run('tracked.missed'),1);
+assert.equal(run('classify([255,0,0])'),'Red');
+run("frozen=[255,0,0]; el('name').value='Scarlet'; el('lesson').onsubmit({preventDefault(){}}); examples=[]; loadExamples()");
+assert.equal(run('classify([252,3,1])'),'Scarlet');
+assert.equal(run('classify([0,0,255])'),'Blue');
+console.log('PASS target displacement, loss, colour correction, storage reload');
+
+assert.equal(run('textured(patch(new Uint8Array(76800),60,60))'),false);
+assert.equal(run('textured(tracked.template)'),true);
+run('follow(synthetic(82),tracked)');
+assert.equal(run('tracked.x'),82);
+assert.equal(run('tracked.path.length'),1);
+run(`
+  const twins=synthetic(82);
+  const other=synthetic(98);
+  for(let i=0;i<twins.length;i++) twins[i]|=other[i];
+  follow(twins,tracked);
+`);
+assert.equal(run('tracked.missed'),1);
+run('for(let i=0;i<14;i++) follow(new Uint8Array(76800),tracked); follow(synthetic(82),tracked)');
+assert.equal(run('tracked.missed'),12);
+assert.equal(run("mergeLessons({format:'sprout-v2',rows:[['Other',255,0,0],['Mint',10,255,90]]})[0][0]"),'Scarlet');
+assert.equal(run("mergeLessons({format:'sprout-v2',rows:[['Mint',10,255,90]]}).length"),2);
+assert.throws(()=>run("mergeLessons({format:'sprout-v2',rows:[['Mint',-1,255,90]]})"),/Invalid/);
+assert.throws(()=>run("mergeLessons({format:'sprout-v2',rows:Array(129).fill(['A',0,0,0])})"),/Invalid/);
+assert.equal(run('sample(synthetic(80),80,60).join()'),'255,0,0');
+run("frozen=null; el('detect').checked=false");
+respond = () => new Response(jpeg);
+await advance(1000);
+assert.match(fields.network.textContent,/192\.168\.4\.1/);
+console.log('PASS low texture, reacquisition, ambiguity, loss cutoff, lesson validation and direct Wi-Fi');

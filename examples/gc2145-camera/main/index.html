@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>Sprout · Camera</title>
+<title>SPROUT 2.1 · Camera</title>
 <style>
 *{box-sizing:border-box}body{font:16px system-ui;color:#e7efe9;background:#111714;max-width:760px;margin:1.2rem auto;padding:0 1rem}
 h1{font-size:1.3rem}figure{position:relative;aspect-ratio:4/3;margin:0;background:#080b09}
@@ -16,10 +16,37 @@ figure{overflow:hidden;border-radius:10px}
 input{accent-color:#acff76;vertical-align:middle}
 #metrics{font:13px monospace;color:#c4d2cb}
 #count{color:#acff76;font-weight:600}
+nav{display:flex;justify-content:space-between;align-items:center;letter-spacing:.05em}
+small,summary{color:#acff76}section{padding:0 1rem .25rem;background:#1c2922;border-radius:12px;display:flow-root;margin-top:1rem}
+#trace{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+#chip{width:28px;height:28px;border:1px solid #819386;border-radius:50%}
+#reset{margin-left:auto}button,input[type=text],#name{border:0;padding:.65rem;border-radius:8px;font:inherit;max-width:100%}
+button{background:#acff76;color:#112016;cursor:pointer}button:disabled{opacity:.45}
+#feedback{color:#acff76}details{margin:.85rem 0}summary{cursor:pointer}
+#network{color:#b1eaaa;font-size:.9rem}
+#transfer{border-top:1px solid #35463c;padding-top:.8rem}
+#import{max-width:100%}#history{overflow-wrap:anywhere}
 </style>
-<h1>Cactus Vision Sprout</h1>
-<figure><img id="camera" alt="GC2145 camera view" hidden><i id="crop" hidden></i><div id="boxes"></div></figure>
-<div class="controls">
+<nav><strong>SPROUT <small>2.1</small></strong><a id="switch" href="/learn">Colour lab ↗</a></nav>
+<p id="network">Direct Wi-Fi · 192.168.4.1</p>
+<h1 id="title">Live tracking</h1>
+<p id="hint">Tap a distinctive patch to follow it and trace its path.</p>
+
+<figure><img id="camera" alt="GC2145 camera view" hidden><i id="crop" hidden></i><div id="boxes"></div><canvas id="trace" width="640" height="480"></canvas></figure>
+<canvas hidden id="pixels" width="160" height="120"></canvas>
+<section>
+<div class="controls"><b id="chip"></b><strong id="colour">Waiting…</strong><span id="motion"></span><button id="reset">Clear target</button></div>
+<form id="lesson" hidden>
+<label>Correct colour <input id="name" required maxlength="32" placeholder="e.g. Lime green"></label>
+<button id="save" disabled>Teach Sprout</button>
+<p id="feedback" role="status"></p>
+<p>Examples stay in this browser at this address. Up to 128 saved, oldest replaced first.</p>
+<div id="transfer" class="controls"><button type="button" id="export">Export lessons</button>
+<label>Import lessons <input id="import" type="file" accept=".json,application/json"></label></div>
+<details><summary id="total"></summary><div id="history"></div></details>
+</form>
+</section>
+<div class="controls" id="modes">
 <label><input id="detect" type="checkbox"> Detect people</label>
 <label id="controls" hidden>Minimum score <input id="threshold" type="range" min="20" max="95" step="5" value="70"> <output id="score">70%</output></label>
 </div>
@@ -30,6 +57,216 @@ input{accent-color:#acff76;vertical-align:middle}
 <details id="model"><summary>Sprout centre patch</summary><p>768 features from the marked 16 × 16 patch.</p><pre id="features"></pre></details>
 <script>
 const el = id => document.getElementById(id);
+const lab = location.pathname === '/learn';
+const key = 'sprout.colours.v1';
+const palette = [
+  ['Black',10,10,10],['White',245,245,245],['Grey',128,128,128],
+  ['Grey',70,70,70],['Grey',190,190,190],['Red',230,25,25],['Red',140,12,12],
+  ['Orange',255,135,10],['Yellow',245,231,20],['Green',25,150,35],
+  ['Green',0,255,0],['Green',10,75,20],['Lime',160,230,30],
+  ['Teal',0,130,130],['Cyan',30,230,240],['Blue',25,80,225],
+  ['Blue',0,0,150],['Sky blue',110,185,245],['Purple',125,40,175],
+  ['Magenta',230,15,220],['Pink',255,160,195],['Brown',130,75,35],
+  ['Beige',225,205,165]
+];
+let examples = [], frame, target, frozen;
+const ctx = el('pixels').getContext('2d',{willReadFrequently:true});
+const overlay = el('trace').getContext('2d');
+function validExample(row) {
+  return Array.isArray(row) && row.length===4 && typeof row[0]==='string' &&
+    row[0].trim().length>0 && row[0].length<=32 &&
+    row.slice(1).every(n=>Number.isInteger(n) && n>=0 && n<=255);
+}
+function mergeLessons(input) {
+  if(input?.format!=='sprout-v2' || !Array.isArray(input.rows) ||
+     input.rows.length>128 || !input.rows.every(validExample)) throw Error('Invalid lesson file');
+  const combined = new Map();
+  for(const row of [...examples,...input.rows]) {
+    const rgb = row.slice(1).join();
+    if(!combined.has(rgb)) combined.set(rgb,row);
+  }
+  if(combined.size>128) throw Error('Remove some examples first. The limit is 128.');
+  return [...combined.values()];
+}
+el('export').onclick = () => {
+  const data = JSON.stringify({format:'sprout-v2',rows:examples});
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([data],{type:'application/json'}));
+  link.download='sprout-colours.json';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+el('import').onchange = async event => {
+  const file = event.target.files[0];
+  if(!file) return;
+  try {
+    if(file.size>32768) throw Error('File too large');
+    const rows = mergeLessons(JSON.parse(await file.text()));
+    persist(rows,'Merged lessons · Existing labels kept for identical RGB values');
+  } catch(error) {
+    el('feedback').textContent = error instanceof SyntaxError ? 'Invalid JSON file' : error.message;
+  } finally { event.target.value=''; }
+};
+function loadExamples() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(key) || '[]');
+    examples = rows.filter(validExample).slice(0,128);
+  } catch { el('feedback').textContent = 'Browser storage unavailable.'; }
+  el('total').textContent = examples.length + ' saved examples';
+  el('history').replaceChildren(...examples.map(([name,...rgb],i) => {
+    const row = document.createElement('p');
+    const remove = document.createElement('button');
+    remove.textContent = 'Remove';
+    remove.type = 'button';
+    remove.onclick = () => persist(examples.filter((_,j) => i !== j),'Example removed');
+    row.textContent = name + ' · RGB ' + rgb.join(', ') + ' ';
+    row.append(remove);
+    return row;
+  }));
+}
+function persist(rows,message) {
+  try { localStorage.setItem(key,JSON.stringify(rows.slice(0,128))); }
+  catch { el('feedback').textContent = 'Could not save. Enable browser storage.'; return false; }
+  loadExamples();
+  el('feedback').textContent = message;
+  if (frozen) showColour(frozen);
+  return true;
+}
+// Incremental 1-nearest-neighbour classifier. Nearby lessons override factory seeds.
+function classify([r,g,b]) {
+  let best = Infinity, label;
+  for (const group of [examples,palette]) {
+    for (const [name,x,y,z] of group) {
+      const d = 2*(r-x)**2 + 4*(g-y)**2 + 3*(b-z)**2;
+      if (d < best) { best = d; label = name; }
+    }
+    if (best <= 9*18**2) break;
+  }
+  return label;
+}
+function showColour(rgb) {
+  el('chip').style.background = 'rgb('+rgb.join(',')+')';
+  el('colour').textContent = classify(rgb) + ' · RGB ' + rgb.join(', ');
+}
+function sample(data,x,y) {
+  const channels = [[],[],[]];
+  for(let j=-2;j<=2;j++) for(let i=-2;i<=2;i++) {
+    const k = 4*((y+j)*160+x+i);
+    for(let c=0;c<3;c++) channels[c].push(data[k+c]);
+  }
+  // A trimmed mean suppresses compression noise and isolated glare.
+  return channels.map(values=>Math.round(values.sort((a,b)=>a-b).slice(4,21).reduce((a,b)=>a+b,0)/17));
+}
+// Fixed appearance template, including context around the selected point.
+function patch(data,x,y) {
+  const result = [];
+  for(let j=-6;j<=6;j+=2) for(let i=-6;i<=6;i+=2) {
+    const k = 4*((y+j)*160+x+i);
+    result.push(data[k],data[k+1],data[k+2]);
+  }
+  return result;
+}
+// Compare in place, avoiding a fresh array at every search position.
+function difference(data,x,y,ref) {
+  let error=0, k=0;
+  for(let j=-6;j<=6;j+=2) for(let i=-6;i<=6;i+=2) {
+    const offset=4*((y+j)*160+x+i);
+    for(let c=0;c<3;c++) error+=Math.abs(data[offset+c]-ref[k++]);
+  }
+  return error/ref.length;
+}
+function textured(ref) {
+  for(let i=3;i<ref.length;i++) if(Math.abs(ref[i]-ref[i%3])>24) return true;
+  return false;
+}
+const scores = new Float32Array(160*120);
+function follow(data,t) {
+  if(t.missed>=12 || t.flat) return;
+  const radius = t.missed ? 30 : 18;
+  const left=Math.max(6,t.x-radius), right=Math.min(153,t.x+radius);
+  const top=Math.max(6,t.y-radius), bottom=Math.min(113,t.y+radius);
+  let best=Infinity, point;
+  for(let y=top;y<=bottom;y++) for(let x=left;x<=right;x++) {
+    const error=difference(data,x,y,t.template);
+    scores[y*160+x]=error;
+    const score=error+.18*Math.hypot(x-t.x,y-t.y);
+    if(score<best) { best=score; point={x,y}; }
+  }
+  if(best>(t.missed ? 23 : 34)) { t.missed++; return; }
+  // Reject competing matches away from the selected feature.
+  const limit=scores[point.y*160+point.x]+2;
+  for(let y=top;y<=bottom;y++) for(let x=left;x<=right;x++) {
+    if((x-point.x)**2+(y-point.y)**2>100 && scores[y*160+x]<=limit) {
+      t.missed++;
+      return;
+    }
+  }
+  if(t.missed) t.path.length=0;
+  Object.assign(t,point,{missed:0});
+  t.path.push(point);
+  if(t.path.length>50) t.path.shift();
+}
+function render() {
+  overlay.clearRect(0,0,640,480);
+  const t = target;
+  el('motion').textContent = !t ? 'Centre' : frozen ? 'Frozen' : t.flat ? 'Low detail · tap an edge' : t.missed ? 'Lost · tap to reselect' : 'Tracking';
+  if(t && t.missed) { el('colour').textContent='—'; el('chip').style.background='transparent'; return; }
+  const {x,y} = t || {x:80,y:60};
+  showColour(frozen || sample(frame,x,y));
+  overlay.lineWidth=3;
+  overlay.strokeStyle='#69eaff';
+  overlay.beginPath();
+  for(const p of t?.path || []) overlay.lineTo(p.x*4+2,p.y*4+2);
+  overlay.stroke();
+  const size = t && !lab ? 52 : 20;
+  overlay.strokeStyle='#ffdb62';
+  overlay.strokeRect(x*4+2-size/2,y*4+2-size/2,size,size);
+}
+function processFrame(img) {
+  ctx.drawImage(img,0,0,160,120);
+  frame = ctx.getImageData(0,0,160,120).data;
+  if(target && !lab) follow(frame,target);
+  render();
+}
+el('trace').onclick = event => {
+  if(!frame || testPending) return;
+  const rect = el('trace').getBoundingClientRect();
+  const margin = lab ? 2 : 6;
+  const x = Math.max(margin,Math.min(159-margin,Math.floor((event.clientX-rect.left)*160/rect.width)));
+  const y = Math.max(margin,Math.min(119-margin,Math.floor((event.clientY-rect.top)*120/rect.height)));
+  target = {x,y,template:lab ? [] : patch(frame,x,y),path:[{x,y}],missed:0};
+  target.flat = !lab && !textured(target.template);
+  if(lab) {
+    frozen = sample(frame,x,y);
+    el('save').disabled=false;
+    el('feedback').textContent='';
+  }
+  render();
+};
+el('reset').onclick = () => {
+  frozen=target=null;
+  el('save').disabled=true;
+  if(frame) render();
+};
+el('lesson').onsubmit = event => {
+  event.preventDefault();
+  const label = el('name').value.trim();
+  if(!label || !frozen) return;
+  const rows = examples.filter(row=>row.slice(1).join()!==frozen.join());
+  if(persist([[label,...frozen],...rows],'Learned '+label+' · Resume to sample again')) el('name').value='';
+};
+if(lab) {
+  el('switch').href='/';
+  el('switch').textContent='← Dashboard';
+  document.title=el('title').textContent='Colour lab';
+  el('hint').textContent='Tap the live image to freeze a sample. Enter the correct name and teach Sprout.';
+  el('reset').textContent='Resume';
+  el('lesson').hidden=false;
+  el('modes').hidden=el('model').hidden=true;
+}
+loadExamples();
+window.onstorage=loadExamples;
+
 let previous, pollingTimer, refreshing = false, testPending = false;
 const labels = {scene:'Live camera', white:'Camera pixels are nearly all white. Point the lens at a darker object.',
   dark:'The camera is returning a dark frame.', flat:'The camera is returning a nearly uniform frame.'};
@@ -37,7 +274,7 @@ async function request(path, method, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(path, {method, cache:'no-store', signal:controller.signal});
+    const res = await fetch(path, {method, headers:{'X-Sprout':'2'}, cache:'no-store', signal:controller.signal});
     if (!res.ok) throw Error(await res.text() || 'HTTP ' + res.status);
     const body = await res.arrayBuffer();
     return {body, headers:res.headers};
@@ -89,6 +326,7 @@ function clearResults() {
 }
 
 async function preview() {
+  if (frozen || document.hidden) return;
   const version = modeVersion;
   const detect = el('detect').checked;
   const model = el('model').open;
@@ -96,6 +334,7 @@ async function preview() {
   if (detect) path = '/people.jpg?threshold=' + el('threshold').value;
   const {body, headers} = await request(path, 'GET', 8000);
   if (version !== modeVersion || testPending) return;
+  el('network').textContent='Direct Wi-Fi · 192.168.4.1';
   const boxes = detect ? parseBoxes(headers.get('X-People')) : [];
   const offset = model ? 768 * 4 : 0;
   const bytes = new Uint8Array(body);
@@ -118,6 +357,8 @@ async function preview() {
     next.src = url;
     await next.decode();
     if (testPending || version !== modeVersion) return;
+    if (frozen) return;
+    processFrame(next);
     el('camera').src = url;
     el('camera').hidden = false;
     if (previous) URL.revokeObjectURL(previous);
@@ -148,7 +389,7 @@ async function preview() {
 
 async function refresh() {
   refreshing = true;
-  let delay = 100;
+  let delay = frozen || document.hidden ? 500 : 100;
   try {
     if (testPending) {
       try {
@@ -165,7 +406,13 @@ async function refresh() {
       await preview();
     }
   } catch (error) {
-    if (!testPending) {
+    if (!testPending && !frozen) {
+      frame = target = null;
+      el('network').textContent='Waiting for camera connection…';
+      overlay.clearRect(0,0,640,480);
+      el('colour').textContent='No frame';
+      el('motion').textContent='';
+      el('chip').style.background='transparent';
       el('status').textContent = 'Camera update failed · ' + error.message + ' · Retrying…';
       el('diagnostics').hidden = false;
       el('camera').hidden = true;
@@ -194,6 +441,7 @@ el('model').ontoggle = () => {
 };
 el('test').onclick = () => {
   clearResults();
+  el('reset').onclick();
   testPending = true;
   el('test').disabled = true;
   el('status').textContent = 'Testing the sensor signal…';

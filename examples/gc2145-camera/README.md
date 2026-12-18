@@ -1,4 +1,6 @@
-# Offline person detection on ESP32-S3 N16R8
+# SPROUT 2.1.0 · ESP32-S3 N16R8
+
+See [the hotspot firmware guide](../../firmware/v2.1.0/FLASHING.md) for downloads, login, colour learning and selective tracking. This version runs in access point mode only.
 
 The camera creates its own WPA2 network at startup. An earlier router-based build captured complete 160 × 120 RGB565 frames on three boots. See the [trial record](../../docs/verified-trials.md) for that hardware history.
 
@@ -30,8 +32,8 @@ The build targets a 3 MiB factory app at `0x10000` and a 24 KiB NVS partition at
 ## Connect directly
 
 1. Set `PORT` to the board's serial device. For an existing compatible Sprout installation use `idf.py -p "$PORT" app-flash monitor`. A web flasher can write just `build/sprout_camera.bin` at `0x10000` with full erase disabled. For a fresh board use `idf.py -p "$PORT" flash monitor` to install the bootloader, table and application together.
-2. Read `Direct Wi-Fi` and `Dashboard ready` at 115200 baud. After startup, briefly press and release **BOOT** to print the password privately. This version creates a fresh key on first upgrade. Forget the previous network on clients that saved the old key. To rotate the key, hold **BOOT** for at least three seconds while the application is running and release it. The board restarts. Tap **BOOT** again after startup for the new key.
-3. Join `Cactus-Vision-XXXX`, stay connected without internet and open [the dashboard](http://192.168.4.1/). WPA2 controls network access. Both connected clients share the same HTTP camera controls. Keep the password private and remove it from any shared serial transcript.
+2. Read `Direct Wi-Fi` and `Dashboard ready` at 115200 baud. After startup, briefly press and release **BOOT** to print the direct Wi-Fi and camera passwords privately. To rotate both keys, hold **BOOT** for at least three seconds while the application is running and release it. The board restarts. Tap **BOOT** again after startup for the new key.
+3. Join `Cactus-Vision-XXXX`, stay connected without internet and open [the dashboard](http://192.168.4.1/). Use the username `sprout` and the separate camera password to access the HTTP controls. Keep the password private and remove it from any shared serial transcript.
 4. Start with a moving target in good light. Enable **Detect people** and move from one edge of the view to the other. Adjust the minimum score between 20% and 95%. The count applies to the displayed frame and can vary with lighting, pose and distance. Opening **Sprout centre patch** switches to inspecting the central square.
 
 ## Data and timing

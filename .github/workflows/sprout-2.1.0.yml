@@ -1,0 +1,29 @@
+name: Publish SPROUT 2.1.0
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/v2.1.0/SPROUT-2.1.0-ESP32S3.zip']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'CACTUSvision/CACTUS-VISION'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish the standalone camera files
+        working-directory: firmware/v2.1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sha256sum -c SHA256SUMS
+          unzip -q SPROUT-2.1.0-ESP32S3.zip -d package
+          (cd package && sha256sum -c SHA256SUMS)
+          cmp FLASHING.md package/FLASHING.md
+          gh release create v2.1.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "SPROUT v2.1.0 — Standalone Wi-Fi camera" --notes-file FLASHING.md \
+            SPROUT-2.1.0-ESP32S3.zip package/*.bin package/SHA256SUMS FLASHING.md

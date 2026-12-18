@@ -282,8 +282,23 @@ static void camera_worker(void *)
     }
 }
 
+static bool require_login(httpd_req_t *req)
+{
+    char auth[48];
+    if (httpd_req_get_hdr_value_str(req, "Authorization", auth, sizeof(auth)) == ESP_OK &&
+        sprout_authenticated(auth)) return true;
+    httpd_resp_set_status(req, "401 Unauthorized");
+    httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"SPROUT\"");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_sendstr(req, "Tap BOOT after startup for the camera login on USB serial.");
+    return false;
+}
+
 static esp_err_t request_camera(httpd_req_t *req)
 {
+    if (!require_login(req)) return ESP_OK;
+    if (req->method == HTTP_POST && !httpd_req_get_hdr_value_len(req, "X-Sprout"))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Use the dashboard");
     if (req->content_len)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected an empty request body");
     // The HTTP server task is the only producer.
@@ -304,6 +319,8 @@ static esp_err_t request_camera(httpd_req_t *req)
 
 static esp_err_t index_page(httpd_req_t *req)
 {
+    if (!require_login(req)) return ESP_OK;
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, index_html);
@@ -337,6 +354,7 @@ extern "C" void app_main()
         return;
     }
     httpd_config_t config_http = HTTPD_DEFAULT_CONFIG();
+    config_http.max_req_hdr_len = 1536;
     config_http.lru_purge_enable = true;
     config_http.send_wait_timeout = 3;
     config_http.recv_wait_timeout = 3;
@@ -344,6 +362,7 @@ extern "C" void app_main()
     ESP_ERROR_CHECK(httpd_start(&server, &config_http));
     const httpd_uri_t routes[] = {
         {.uri="/", .method=HTTP_GET, .handler=index_page, .user_ctx=nullptr},
+        {.uri="/learn", .method=HTTP_GET, .handler=index_page, .user_ctx=nullptr},
         {.uri="/capture.jpg", .method=HTTP_GET, .handler=request_camera, .user_ctx=nullptr},
         {.uri="/frame", .method=HTTP_GET, .handler=request_camera, .user_ctx=&projection},
         {.uri="/people.jpg", .method=HTTP_GET, .handler=request_camera, .user_ctx=&people},
